@@ -1,0 +1,12 @@
+{
+  "id": "06",
+  "hook": "Passt dieser Lebenslauf zu dieser Stelle?",
+  "lines": [
+    "Lebenslauf hochladen",
+    "Stellenanzeige einfügen",
+    "Match-Score in Sekunden",
+    "Konkrete Tipps zur Verbesserung"
+  ],
+  "screenClip": "clips/06.mp4",
+  "durationSec": 30
+}
