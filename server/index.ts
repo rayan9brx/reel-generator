@@ -6,7 +6,12 @@ import multer from "multer";
 import { bundle } from "@remotion/bundler";
 import { renderMedia, selectComposition } from "@remotion/renderer";
 import { generateIdeas, generateScript, type Language } from "./script.ts";
+import { synthesizeVoice, voiceEnabled } from "./voice.ts";
 import type { ReelScript } from "../src/types.ts";
+import type { ReelProps, VoiceTrack } from "../src/Reel.tsx";
+
+/** Seconds of "Link in Bio" end card after the voice-over finishes. */
+const END_CARD_SEC = 1.5;
 
 const root = path.resolve(import.meta.dirname, "..");
 const outDir = path.join(root, "out");
@@ -45,14 +50,25 @@ async function runJob(job: Job, description: string, language: Language, clipFil
     job.status = "scripting";
     const script = await generateScript(job.id, description, language);
     if (clipFile) script.screenClip = `http://${HOST}:${PORT}/uploads/${clipFile}`;
+
+    // Voice-over is optional: without an ElevenLabs key we render the silent version.
+    // (The UI keeps showing "scripting" during this step; it has no separate status for it.)
+    let voice: VoiceTrack | null = null;
+    if (voiceEnabled()) {
+      const track = await synthesizeVoice(script, language, path.join(outDir, `${job.id}.mp3`));
+      voice = { ...track, audioSrc: `http://${HOST}:${PORT}/out/${job.id}.mp3` };
+      script.durationSec = track.durationSec + END_CARD_SEC;
+    }
+
     job.script = script;
-    writeFileSync(path.join(outDir, `${job.id}.json`), JSON.stringify(script, null, 2));
+    const props: ReelProps = { ...script, voice };
+    writeFileSync(path.join(outDir, `${job.id}.json`), JSON.stringify(props, null, 2));
 
     job.status = "queued";
     const run = renderQueue.then(async () => {
       job.status = "rendering";
       const serveUrl = await serveUrlPromise;
-      const inputProps = script as unknown as Record<string, unknown>;
+      const inputProps = props as unknown as Record<string, unknown>;
       const composition = await selectComposition({ serveUrl, id: "Reel", inputProps });
       await renderMedia({
         composition,
@@ -140,4 +156,7 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
   res.status(400).json({ error: err instanceof Error ? err.message : "Bad request." });
 });
 
-app.listen(PORT, HOST, () => console.log(`API on http://${HOST}:${PORT}`));
+app.listen(PORT, HOST, () => {
+  console.log(`API on http://${HOST}:${PORT}`);
+  console.log(voiceEnabled() ? "Voice-over: ElevenLabs" : "Voice-over: off (ELEVENLABS_API_KEY not set)");
+});
