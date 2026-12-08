@@ -36,8 +36,10 @@ export async function synthesizeVoice(
   const apiKey = process.env.ELEVENLABS_API_KEY;
   if (!apiKey) throw new Error("ELEVENLABS_API_KEY is not set.");
   const voiceVar = language === "de" ? "ELEVENLABS_VOICE_DE" : "ELEVENLABS_VOICE_EN";
-  const voiceId = process.env[voiceVar];
+  const voiceId = process.env[voiceVar]?.trim();
   if (!voiceId) throw new Error(`${voiceVar} is not set. Add a voice ID to .env.`);
+  // Voice IDs aren't secret; logging the one actually sent makes .env mix-ups visible.
+  console.log(`ElevenLabs TTS: voice ${voiceId} (from ${voiceVar}), model ${MODEL_ID}`);
 
   // Build the spoken text and remember where each part sits in it.
   // Parts without closing punctuation get a period so the voice pauses between them.
@@ -62,8 +64,16 @@ export async function synthesizeVoice(
   );
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
+    console.error(`ElevenLabs TTS failed for voice ${voiceId} (${voiceVar}): HTTP ${res.status} ${detail.slice(0, 300)}`);
     if (res.status === 401) throw new Error("ELEVENLABS_API_KEY was rejected. Check the key in .env.");
-    throw new Error(`ElevenLabs error ${res.status}: ${detail.slice(0, 300)}`);
+    if (res.status === 402) {
+      throw new Error(
+        `ElevenLabs refused voice ${voiceId} (${voiceVar}) for this plan: ${detail.slice(0, 200)} ` +
+          `Free plans can only use voices in your own ElevenLabs "My Voices" list via the API; ` +
+          `pick one there (or add a default voice to it) and put its ID in ${voiceVar}.`,
+      );
+    }
+    throw new Error(`ElevenLabs error ${res.status} for voice ${voiceId}: ${detail.slice(0, 300)}`);
   }
   const data = (await res.json()) as TimestampResponse;
   const alignment = data.alignment;
