@@ -59,6 +59,81 @@ export async function generateScript(
   return { id, hook, lines, durationSec, screenClip: null };
 }
 
+// ---------------------------------------------------------------------------
+// Revisions
+
+const ReviseSchema = z.object({
+  hook: z.string(),
+  lines: z.array(z.string()),
+  durationSec: z.number(),
+  /** "unchanged" unless the instruction asks for a different voice. */
+  voice: z.enum(["unchanged", "male", "female"]),
+  /** Empty, or a short note on any part of the request that could not be done. */
+  note: z.string(),
+});
+
+export type Revision = z.infer<typeof ReviseSchema>;
+
+const REVISE_SYSTEM = `${SYSTEM}
+
+You are now editing an existing script. You get the current script as JSON and a change request.
+- Change only what the request asks for. Copy every other field and every other line exactly, word for word.
+- Keep the script language the same unless the request asks to translate it.
+- "voice": set "male" or "female" only if the request asks for a different voice; otherwise "unchanged".
+- Things you can change: the hook, the lines (wording, order, number of lines), the length and the voice. Anything else
+  (background, colours, fonts, music, captions style, clip) is outside the script: leave the script as it is for that part
+  and explain briefly in "note", in the same language as the request. Otherwise "note" is an empty string.`;
+
+export async function reviseScript(
+  current: ReelScript,
+  instruction: string,
+  language: Language,
+  currentVoice: "default" | "male" | "female",
+): Promise<Revision> {
+  const langName = language === "de" ? "German" : "English";
+  const currentJson = JSON.stringify(
+    { hook: current.hook, lines: current.lines, durationSec: Math.round(current.durationSec), voice: currentVoice },
+    null,
+    2,
+  );
+
+  const response = await withClaudeErrors(() =>
+    client().beta.messages.parse({
+      model: MODEL,
+      max_tokens: 4000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      output_config: { effort: "medium", format: betaZodOutputFormat(ReviseSchema) },
+      system: REVISE_SYSTEM,
+      messages: [
+        {
+          role: "user",
+          content: `Script language: ${langName}.\n\nCurrent script:\n${currentJson}\n\nChange request:\n${instruction}`,
+        },
+      ],
+    }),
+  );
+
+  if (response.stop_reason === "refusal") {
+    throw new Error("Claude declined to apply this change.");
+  }
+  const out = response.parsed_output;
+  if (!out) throw new Error(`Claude returned no usable script (stop_reason: ${response.stop_reason}).`);
+
+  const hook = out.hook.trim();
+  const lines = out.lines.map((l) => l.trim()).filter(Boolean).slice(0, 7);
+  if (!hook || lines.length === 0) throw new Error("Claude returned an empty script.");
+
+  return {
+    hook,
+    lines,
+    // Without voice-over this is the video length; with voice-over the audio decides it.
+    durationSec: Math.round(Math.min(MAX_SEC, Math.max(MIN_SEC, out.durationSec))),
+    voice: out.voice,
+    note: out.note.trim(),
+  };
+}
+
 /** Runs a Claude request and turns SDK errors into messages the UI can show. */
 async function withClaudeErrors<T>(request: () => Promise<T>): Promise<T> {
   if (!process.env.ANTHROPIC_API_KEY) {

@@ -32,10 +32,12 @@ export async function synthesizeVoice(
   script: ReelScript,
   language: Language,
   mp3Path: string,
+  /** Env var to read the voice ID from instead of the language default (e.g. ELEVENLABS_VOICE_DE_MALE). */
+  voiceVarOverride?: string,
 ): Promise<Omit<VoiceTrack, "audioSrc">> {
   const apiKey = process.env.ELEVENLABS_API_KEY;
   if (!apiKey) throw new Error("ELEVENLABS_API_KEY is not set.");
-  const voiceVar = language === "de" ? "ELEVENLABS_VOICE_DE" : "ELEVENLABS_VOICE_EN";
+  const voiceVar = voiceVarOverride ?? (language === "de" ? "ELEVENLABS_VOICE_DE" : "ELEVENLABS_VOICE_EN");
   const voiceId = process.env[voiceVar]?.trim();
   if (!voiceId) throw new Error(`${voiceVar} is not set. Add a voice ID to .env.`);
   // Voice IDs aren't secret; logging the one actually sent makes .env mix-ups visible.

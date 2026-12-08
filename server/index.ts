@@ -5,7 +5,7 @@ import express from "express";
 import multer from "multer";
 import { bundle } from "@remotion/bundler";
 import { renderMedia, selectComposition } from "@remotion/renderer";
-import { generateIdeas, generateScript, type Language } from "./script.ts";
+import { generateIdeas, generateScript, reviseScript, type Language } from "./script.ts";
 import { synthesizeVoice, voiceEnabled } from "./voice.ts";
 import type { ReelScript } from "../src/types.ts";
 import type { ReelProps, VoiceTrack } from "../src/Reel.tsx";
@@ -24,15 +24,28 @@ const HOST = "127.0.0.1";
 const MAX_DESCRIPTION = 3000;
 
 type JobStatus = "queued" | "scripting" | "rendering" | "done" | "error";
+type VoiceChoice = "default" | "male" | "female";
+
+/** One render of a reel. Version 1 comes from /api/generate, later versions from /revise. */
 type Job = {
   id: string;
+  reelId: string;
+  version: number;
   status: JobStatus;
   progress: number; // 0..1, render progress
   error?: string;
   script?: ReelScript;
   videoUrl?: string;
+  /** The change request that produced this version (absent for v1). */
+  instruction?: string;
+  /** Claude's note when part of the request couldn't be applied. */
+  note?: string;
+  voiceChoice: VoiceChoice;
 };
+type Reel = { id: string; language: Language; versions: Job[] };
+
 const jobs = new Map<string, Job>();
+const reels = new Map<string, Reel>();
 
 // Bundle the Remotion project once at startup; every render reuses it.
 console.log("Bundling Remotion project…");
@@ -45,17 +58,27 @@ serveUrlPromise.then(
 // Renders are CPU-heavy: run them one at a time.
 let renderQueue: Promise<unknown> = Promise.resolve();
 
-async function runJob(job: Job, description: string, language: Language, clipFile?: string) {
+/** Env var holding the ElevenLabs voice for this language + choice (undefined = the default var). */
+function voiceVarFor(language: Language, choice: VoiceChoice): string | undefined {
+  if (choice === "default") return undefined;
+  return `ELEVENLABS_VOICE_${language.toUpperCase()}_${choice.toUpperCase()}`;
+}
+
+/** Script step (generate or revise), then voice-over and render. Output files are named after job.id. */
+async function runJob(job: Job, language: Language, makeScript: () => Promise<ReelScript>) {
   try {
     job.status = "scripting";
-    const script = await generateScript(job.id, description, language);
-    if (clipFile) script.screenClip = `http://${HOST}:${PORT}/uploads/${clipFile}`;
+    const script = await makeScript();
 
     // Voice-over is optional: without an ElevenLabs key we render the silent version.
     // (The UI keeps showing "scripting" during this step; it has no separate status for it.)
     let voice: VoiceTrack | null = null;
     if (voiceEnabled()) {
-      const track = await synthesizeVoice(script, language, path.join(outDir, `${job.id}.mp3`));
+      const voiceVar = voiceVarFor(language, job.voiceChoice);
+      if (voiceVar && !process.env[voiceVar]?.trim()) {
+        throw new Error(`No ${job.voiceChoice} voice configured. Set ${voiceVar} in .env and restart.`);
+      }
+      const track = await synthesizeVoice(script, language, path.join(outDir, `${job.id}.mp3`), voiceVar);
       voice = { ...track, audioSrc: `http://${HOST}:${PORT}/out/${job.id}.mp3` };
       script.durationSec = track.durationSec + END_CARD_SEC;
     }
@@ -94,6 +117,8 @@ async function runJob(job: Job, description: string, language: Language, clipFil
   }
 }
 
+const inProgress = (j: Job) => j.status !== "done" && j.status !== "error";
+
 const upload = multer({
   storage: multer.diskStorage({
     destination: uploadDir,
@@ -122,10 +147,18 @@ app.post("/api/generate", upload.single("clip"), (req, res) => {
     return;
   }
 
-  const job: Job = { id: randomBytes(4).toString("hex"), status: "queued", progress: 0 };
-  jobs.set(job.id, job);
-  void runJob(job, description, language, req.file?.filename);
-  res.status(202).json({ id: job.id });
+  const id = randomBytes(4).toString("hex");
+  const job: Job = { id, reelId: id, version: 1, status: "queued", progress: 0, voiceChoice: "default" };
+  jobs.set(id, job);
+  reels.set(id, { id, language, versions: [job] });
+
+  const clipFile = req.file?.filename;
+  void runJob(job, language, async () => {
+    const script = await generateScript(id, description, language);
+    if (clipFile) script.screenClip = `http://${HOST}:${PORT}/uploads/${clipFile}`;
+    return script;
+  });
+  res.status(202).json({ id });
 });
 
 app.post("/api/ideas", express.json({ limit: "20kb" }), async (req, res) => {
@@ -150,6 +183,73 @@ app.get("/api/jobs/:id", (req, res) => {
     return;
   }
   res.json(job);
+});
+
+app.get("/api/reels/:id", (req, res) => {
+  const reel = reels.get(req.params.id);
+  if (!reel) {
+    res.status(404).json({ error: "Reel not found. Reels are kept in memory, so a server restart forgets them." });
+    return;
+  }
+  res.json(reel);
+});
+
+app.post("/api/reels/:id/revise", express.json({ limit: "20kb" }), (req, res) => {
+  const reel = reels.get(req.params.id);
+  if (!reel) {
+    res.status(404).json({ error: "Reel not found. Reels are kept in memory, so a server restart forgets them." });
+    return;
+  }
+  const instruction = typeof req.body?.instruction === "string" ? req.body.instruction.trim() : "";
+  if (!instruction) {
+    res.status(400).json({ error: "Describe what to change." });
+    return;
+  }
+  if (instruction.length > MAX_DESCRIPTION) {
+    res.status(400).json({ error: `Instruction is too long (max ${MAX_DESCRIPTION} characters).` });
+    return;
+  }
+  if (reel.versions.some(inProgress)) {
+    res.status(409).json({ error: "A version of this reel is still being made. Wait for it to finish." });
+    return;
+  }
+
+  // Revise the version the user is looking at, or the latest finished one.
+  const fromVersion = Number(req.body?.fromVersion);
+  const done = reel.versions.filter((v) => v.status === "done" && v.script);
+  const base = done.find((v) => v.version === fromVersion) ?? done[done.length - 1];
+  if (!base?.script) {
+    res.status(409).json({ error: "There is no finished version to change yet." });
+    return;
+  }
+  const baseScript = base.script;
+
+  const version = reel.versions.length + 1;
+  const job: Job = {
+    id: `${reel.id}-v${version}`,
+    reelId: reel.id,
+    version,
+    status: "queued",
+    progress: 0,
+    instruction,
+    voiceChoice: base.voiceChoice,
+  };
+  jobs.set(job.id, job);
+  reel.versions.push(job);
+
+  void runJob(job, reel.language, async () => {
+    const revised = await reviseScript(baseScript, instruction, reel.language, base.voiceChoice);
+    if (revised.voice !== "unchanged") job.voiceChoice = revised.voice;
+    if (revised.note) job.note = revised.note;
+    return {
+      ...baseScript,
+      id: job.id,
+      hook: revised.hook,
+      lines: revised.lines,
+      durationSec: revised.durationSec,
+    };
+  });
+  res.status(202).json({ version, jobId: job.id });
 });
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
