@@ -5,7 +5,7 @@ import express from "express";
 import multer from "multer";
 import { bundle } from "@remotion/bundler";
 import { renderMedia, selectComposition } from "@remotion/renderer";
-import { generateScript, type Language } from "./script.ts";
+import { generateIdeas, generateScript, type Language } from "./script.ts";
 import type { ReelScript } from "../src/types.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -110,6 +110,21 @@ app.post("/api/generate", upload.single("clip"), (req, res) => {
   jobs.set(job.id, job);
   void runJob(job, description, language, req.file?.filename);
   res.status(202).json({ id: job.id });
+});
+
+app.post("/api/ideas", express.json({ limit: "20kb" }), async (req, res) => {
+  const language: Language = req.body?.lang === "en" ? "en" : "de";
+  const topic = typeof req.body?.topic === "string" ? req.body.topic.trim() : "";
+  if (topic.length > MAX_DESCRIPTION) {
+    res.status(400).json({ error: `Topic is too long (max ${MAX_DESCRIPTION} characters).` });
+    return;
+  }
+  try {
+    res.json(await generateIdeas(language, topic || undefined));
+  } catch (err) {
+    console.error("Ideas failed:", err);
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 app.get("/api/jobs/:id", (req, res) => {

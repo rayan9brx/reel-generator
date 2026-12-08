@@ -38,7 +38,7 @@ export async function generateScript(
 ): Promise<ReelScript> {
   const langName = language === "de" ? "German" : "English";
 
-  const response = await callClaude(description, langName);
+  const response = await withClaudeErrors(() => requestScript(description, langName));
 
   if (response.stop_reason === "refusal") {
     throw new Error("Claude declined to write a script for this description.");
@@ -54,12 +54,13 @@ export async function generateScript(
   return { id, hook, lines, durationSec, screenClip: null };
 }
 
-async function callClaude(description: string, langName: string) {
+/** Runs a Claude request and turns SDK errors into messages the UI can show. */
+async function withClaudeErrors<T>(request: () => Promise<T>): Promise<T> {
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new Error("ANTHROPIC_API_KEY is not set. Add it to .env and restart `npm run app`.");
   }
   try {
-    return await requestScript(description, langName);
+    return await request();
   } catch (err) {
     if (err instanceof Anthropic.AuthenticationError) {
       throw new Error("ANTHROPIC_API_KEY was rejected. Check the key in .env.");
@@ -87,4 +88,74 @@ function requestScript(description: string, langName: string) {
       },
     ],
   });
+}
+
+// ---------------------------------------------------------------------------
+// Idea suggestions
+
+export type ReelIdea = { title: string; hook: string; summary: string };
+
+const IdeasSchema = z.object({
+  ideas: z.array(
+    z.object({
+      title: z.string(),
+      hook: z.string(),
+      summary: z.string(),
+    }),
+  ),
+});
+
+const IDEAS_SYSTEM = `You come up with ideas for short vertical TikTok reels (20–45 seconds, text overlays on a screen recording or animated background) that promote Rezumo.
+
+About Rezumo (rezumo.eu):
+- A free CV tool, currently in beta.
+- Shows a match / ATS score between a CV and a job ad.
+- Lists keywords from the job ad that are missing in the CV.
+- Rewrites the CV; the user accepts or rejects each suggested change individually.
+- Exports an ATS-friendly PDF.
+
+Audience: students and young job seekers in Germany looking for Werkstudent jobs, internships (Praktikum) and first jobs.
+
+Each idea has:
+- "title": a short working title for the reel (max ~6 words).
+- "hook": the on-screen text for the first 2 seconds. A question or bold statement that stops the scroll. Max ~8 words.
+- "summary": 1–3 sentences on what the reel shows and says, step by step, so a script can be written from it.
+
+Mix the types across the ideas, picking from: CV tips, why CVs get rejected, ATS myths, an app demo of Rezumo, Werkstudent tips. No two ideas of the same type.
+
+Hard rules:
+- Only claim the Rezumo features listed above. Do not invent numbers, statistics, percentages, user counts, ratings, testimonials or quotes from users.
+- No guarantees or promises of outcomes (e.g. "guaranteed interview", "100% ATS-proof", "never get rejected again").
+- No emojis or hashtags. Plain, natural wording a native speaker would use.`;
+
+export async function generateIdeas(language: Language, topic?: string): Promise<ReelIdea[]> {
+  const langName = language === "de" ? "German" : "English";
+  const ask = topic
+    ? `Suggest exactly 3 reel ideas in ${langName}, all based on this topic:\n${topic}`
+    : `Suggest exactly 3 reel ideas in ${langName}.`;
+
+  const response = await withClaudeErrors(() =>
+    client.beta.messages.parse({
+      model: MODEL,
+      max_tokens: 4000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      output_config: { effort: "medium", format: betaZodOutputFormat(IdeasSchema) },
+      system: IDEAS_SYSTEM,
+      messages: [{ role: "user", content: ask }],
+    }),
+  );
+
+  if (response.stop_reason === "refusal") {
+    throw new Error("Claude declined to suggest ideas for this topic.");
+  }
+  const out = response.parsed_output;
+  if (!out) throw new Error(`Claude returned no usable ideas (stop_reason: ${response.stop_reason}).`);
+
+  const ideas = out.ideas
+    .map((i) => ({ title: i.title.trim(), hook: i.hook.trim(), summary: i.summary.trim() }))
+    .filter((i) => i.title && i.hook && i.summary)
+    .slice(0, 3);
+  if (ideas.length === 0) throw new Error("Claude returned no ideas.");
+  return ideas;
 }

@@ -9,6 +9,8 @@ type Job = {
   videoUrl?: string;
 };
 
+type Idea = { title: string; hook: string; summary: string };
+
 const STATUS_TEXT: Record<Job["status"], string> = {
   queued: "Waiting in queue…",
   scripting: "Writing the script with Claude…",
@@ -25,6 +27,9 @@ export function App() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [ideas, setIdeas] = useState<Idea[]>([]);
+  const [ideasLoading, setIdeasLoading] = useState(false);
+  const [ideasError, setIdeasError] = useState<string | null>(null);
 
   const busy = submitting || (job !== null && job.status !== "done" && job.status !== "error");
 
@@ -42,14 +47,43 @@ export function App() {
     return () => clearTimeout(timer);
   }, [job]);
 
-  async function generate(e: React.FormEvent) {
+  async function suggestIdeas() {
+    setIdeasError(null);
+    setIdeasLoading(true);
+    try {
+      const res = await fetch("/api/ideas", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lang: language, topic: description.trim() || undefined }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+      setIdeas(body as Idea[]);
+    } catch (err) {
+      setIdeasError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIdeasLoading(false);
+    }
+  }
+
+  function makeReel(idea: Idea) {
+    const desc = `${idea.title}\n\nHook: ${idea.hook}\n\n${idea.summary}`;
+    setDescription(desc);
+    void startGenerate(desc);
+  }
+
+  function generate(e: React.FormEvent) {
     e.preventDefault();
+    void startGenerate(description);
+  }
+
+  async function startGenerate(desc: string) {
     setSubmitError(null);
     setJob(null);
     setSubmitting(true);
     try {
       const form = new FormData();
-      form.append("description", description);
+      form.append("description", desc);
       form.append("language", language);
       if (clip) form.append("clip", clip);
       const res = await fetch("/api/generate", { method: "POST", body: form });
@@ -111,10 +145,61 @@ export function App() {
           )}
         </div>
 
-        <button type="submit" disabled={busy || !description.trim()}>
-          {busy ? "Generating…" : "Generate"}
-        </button>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+          <button type="submit" disabled={busy || !description.trim()} style={{ flex: "1 1 160px" }}>
+            {busy ? "Generating…" : "Generate"}
+          </button>
+          <button
+            type="button"
+            onClick={suggestIdeas}
+            disabled={ideasLoading}
+            style={{
+              flex: "1 1 160px",
+              background: "transparent",
+              color: "var(--accent)",
+              border: "1px solid var(--accent)",
+            }}
+          >
+            {ideasLoading ? "Thinking of ideas…" : "Suggest 3 ideas"}
+          </button>
+        </div>
       </form>
+
+      {ideasError && <p className="error" style={{ marginTop: 12 }}>{ideasError}</p>}
+
+      {ideas.length > 0 && (
+        <section
+          style={{
+            marginTop: 20,
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+            gap: 12,
+            opacity: ideasLoading ? 0.5 : 1,
+          }}
+        >
+          {ideas.map((idea, i) => (
+            <article
+              key={`${i}-${idea.title}`}
+              style={{
+                background: "var(--card)",
+                border: "1px solid var(--border)",
+                borderRadius: 12,
+                padding: 16,
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+            >
+              <h3 style={{ margin: 0, fontSize: 16 }}>{idea.title}</h3>
+              <p style={{ margin: 0, fontWeight: 700 }}>“{idea.hook}”</p>
+              <p style={{ margin: 0, color: "var(--muted)", fontSize: 14, flex: 1 }}>{idea.summary}</p>
+              <button type="button" onClick={() => makeReel(idea)} disabled={busy}>
+                Make this reel
+              </button>
+            </article>
+          ))}
+        </section>
+      )}
 
       {submitError && <p className="error">{submitError}</p>}
 
