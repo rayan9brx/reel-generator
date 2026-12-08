@@ -29,7 +29,12 @@ Hard rules:
 - No guarantees or promises of outcomes (e.g. "guaranteed job", "100% success", "never get rejected again").
 - No emojis or hashtags. Plain, natural wording a native speaker would use.`;
 
-const client = new Anthropic();
+// Created on first use so it always sees the environment the key check sees.
+let anthropic: Anthropic | null = null;
+function client(): Anthropic {
+  anthropic ??= new Anthropic();
+  return anthropic;
+}
 
 export async function generateScript(
   id: string,
@@ -74,7 +79,7 @@ async function withClaudeErrors<T>(request: () => Promise<T>): Promise<T> {
 }
 
 function requestScript(description: string, langName: string) {
-  return client.beta.messages.parse({
+  return client().beta.messages.parse({
     model: MODEL,
     max_tokens: 4000,
     betas: ["server-side-fallback-2026-07-01"],
@@ -135,7 +140,7 @@ export async function generateIdeas(language: Language, topic?: string): Promise
     : `Suggest exactly 3 reel ideas in ${langName}.`;
 
   const response = await withClaudeErrors(() =>
-    client.beta.messages.parse({
+    client().beta.messages.parse({
       model: MODEL,
       max_tokens: 4000,
       betas: ["server-side-fallback-2026-07-01"],

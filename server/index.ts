@@ -156,7 +156,24 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
   res.status(400).json({ error: err instanceof Error ? err.message : "Bad request." });
 });
 
-app.listen(PORT, HOST, () => {
+// Report which keys are configured (presence only, never values).
+console.log(`ANTHROPIC_API_KEY set: ${Boolean(process.env.ANTHROPIC_API_KEY)}`);
+console.log(`ELEVENLABS_API_KEY set: ${Boolean(process.env.ELEVENLABS_API_KEY)}`);
+
+const server = app.listen(PORT, HOST, (error?: Error) => {
+  if (error) return; // Express 5 also calls this on failure; the "error" handler below reports it.
   console.log(`API on http://${HOST}:${PORT}`);
   console.log(voiceEnabled() ? "Voice-over: ElevenLabs" : "Voice-over: off (ELEVENLABS_API_KEY not set)");
+});
+server.on("error", (err: NodeJS.ErrnoException) => {
+  if (err.code === "EADDRINUSE") {
+    // An older server still holds the port and would keep answering with stale code and env.
+    console.error(
+      `Port ${PORT} is already in use, probably by an older "npm run app" that is still running. ` +
+        `Stop it (close its terminal or end the node process) and start again.`,
+    );
+  } else {
+    console.error("Server failed to start:", err);
+  }
+  process.exit(1);
 });
