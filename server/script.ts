@@ -19,10 +19,12 @@ const ScriptSchema = z.object({
 const SYSTEM = `You write scripts for short vertical TikTok reels (9:16) promoting rezumo.eu.
 
 The reel has this fixed structure:
-- "hook": shown big for the first 2 seconds. A question or bold statement that stops the scroll. Max ~8 words.
+- "hook": shown big for the first 2 seconds. A question or bold statement that stops the scroll. At most 8 words — count them.
 - "lines": 3 to 7 short text overlays shown one after another. Each max ~10 words, readable in a few seconds. Together they explain the idea step by step.
+- One idea per line: each line makes exactly one point. Never join two points with "and", a comma or a dash; split them into two lines instead.
 - After the lines, the reel always ends with "Link in Bio · rezumo.eu" (added automatically; do not include it).
-- "durationSec": total length between ${MIN_SEC} and ${MAX_SEC} seconds. Plan roughly 4–6 seconds per line plus 4 seconds for hook and outro.
+- The hook and lines are also read aloud as a voice-over. Spoken at a natural pace (about 2.5 words per second), the hook plus all lines must take between ${MIN_SEC} and ${MAX_SEC} seconds — roughly ${Math.round(MIN_SEC * 2.5)}–${Math.round(MAX_SEC * 2.5)} words in total. Add or remove lines to land in that range; do not pad lines with filler.
+- "durationSec": the spoken length you planned, between ${MIN_SEC} and ${MAX_SEC} seconds.
 
 Hard rules:
 - Use only facts given in the description. Do not invent numbers, statistics, percentages, user counts, prices, ratings or testimonials.

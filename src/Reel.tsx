@@ -1,9 +1,11 @@
 import {
   AbsoluteFill,
+  Easing,
   Html5Audio,
   OffthreadVideo,
   Sequence,
   interpolate,
+  random,
   spring,
   staticFile,
   useCurrentFrame,
@@ -16,6 +18,11 @@ const OUTRO_SEC = 2;
 const END_CARD_SEC = 1.5;
 const FADE_FRAMES = 6;
 const OUTRO_TEXT = "Link in Bio · rezumo.eu";
+/** Something on screen changes at least this often (text punch, camera drift). */
+const BEAT_SEC = 2.5;
+/** Ramp time into and out of a screen-clip zoom. */
+const ZOOM_RAMP_SEC = 0.6;
+const ACCENT = "#FFE14D";
 
 export type VoiceWord = {
   word: string;
@@ -33,11 +40,25 @@ export type VoiceTrack = {
   words: VoiceWord[];
 };
 
-export type ReelProps = ReelScript & { voice?: VoiceTrack | null };
+/** A zoom into part of the screen clip. */
+export type ClipZoom = {
+  /** Start, in seconds from the beginning of the reel. */
+  at: number;
+  /** Total length in seconds, ramps included. Default 2. */
+  duration?: number;
+  /** Focus point, 0–1 across the frame (0.5 / 0.5 = centre). */
+  x: number;
+  y: number;
+  /** Zoom factor, e.g. 1.6. Clamped to 1–3. */
+  scale: number;
+};
 
-type Slot = { text: string; from: number; dur: number; size: number };
+export type ReelProps = ReelScript & { voice?: VoiceTrack | null; zooms?: ClipZoom[] | null };
 
-export const Reel: React.FC<ReelProps> = ({ hook, lines, screenClip, voice }) => {
+type SlotKind = "hook" | "line" | "outro";
+type Slot = { text: string; from: number; dur: number; size: number; kind: SlotKind; index: number };
+
+export const Reel: React.FC<ReelProps> = ({ hook, lines, screenClip, voice, zooms }) => {
   const { fps, durationInFrames } = useVideoConfig();
 
   const slots = voice ? voiceSlots(hook, lines, voice, fps, durationInFrames) : evenSlots(hook, lines, fps, durationInFrames);
@@ -48,10 +69,9 @@ export const Reel: React.FC<ReelProps> = ({ hook, lines, screenClip, voice }) =>
   return (
     <AbsoluteFill style={{ backgroundColor: "black" }}>
       {screenClip ? (
-        <OffthreadVideo
+        <ZoomedClip
           src={/^https?:\/\//.test(screenClip) ? screenClip : staticFile(screenClip)}
-          muted
-          style={{ width: "100%", height: "100%", objectFit: "cover" }}
+          zooms={zooms ?? []}
         />
       ) : (
         <GradientBackground />
@@ -60,7 +80,7 @@ export const Reel: React.FC<ReelProps> = ({ hook, lines, screenClip, voice }) =>
       {slots.map((s, i) =>
         s.dur > 0 ? (
           <Sequence key={i} from={s.from} durationInFrames={s.dur} layout="none">
-            <TopThirdText text={s.text} size={s.size} motion={motion} />
+            <TopThirdText text={s.text} size={s.size} kind={s.kind} index={s.index} motion={motion} />
           </Sequence>
         ) : null,
       )}
@@ -71,6 +91,8 @@ export const Reel: React.FC<ReelProps> = ({ hook, lines, screenClip, voice }) =>
           <Captions words={voice.words} />
         </>
       )}
+
+      <ProgressBar />
     </AbsoluteFill>
   );
 };
@@ -81,16 +103,16 @@ function evenSlots(hook: string, lines: string[], fps: number, total: number): S
   const outroStart = total - OUTRO_SEC * fps;
   const perLine = lines.length > 0 ? Math.floor(Math.max(0, outroStart - hookFrames) / lines.length) : 0;
 
-  const slots: Slot[] = [{ text: hook, from: 0, dur: hookFrames, size: 96 }];
+  const slots: Slot[] = [{ text: hook, from: 0, dur: hookFrames, size: 96, kind: "hook", index: 0 }];
   if (perLine > 0) {
     lines.forEach((line, i) => {
       const from = hookFrames + i * perLine;
       // Last line absorbs rounding leftovers so there is no gap before the outro.
       const dur = i === lines.length - 1 ? outroStart - from : perLine;
-      slots.push({ text: line, from, dur, size: 72 });
+      slots.push({ text: line, from, dur, size: 72, kind: "line", index: i });
     });
   }
-  slots.push({ text: OUTRO_TEXT, from: outroStart, dur: total - outroStart, size: 80 });
+  slots.push({ text: OUTRO_TEXT, from: outroStart, dur: total - outroStart, size: 80, kind: "outro", index: 0 });
   return slots;
 }
 
@@ -103,9 +125,10 @@ function voiceSlots(hook: string, lines: string[], voice: VoiceTrack, fps: numbe
   const slots: Slot[] = texts.map((text, i) => {
     const from = Math.min(starts[i]!, outroStart);
     const to = Math.min(i + 1 < texts.length ? starts[i + 1]! : outroStart, outroStart);
-    return { text, from, dur: Math.max(0, to - from), size: i === 0 ? 96 : 72 };
+    const kind: SlotKind = i === 0 ? "hook" : "line";
+    return { text, from, dur: Math.max(0, to - from), size: i === 0 ? 96 : 72, kind, index: Math.max(0, i - 1) };
   });
-  slots.push({ text: OUTRO_TEXT, from: outroStart, dur: total - outroStart, size: 80 });
+  slots.push({ text: OUTRO_TEXT, from: outroStart, dur: total - outroStart, size: 80, kind: "outro", index: 0 });
   return slots;
 }
 
@@ -193,7 +216,7 @@ const Captions: React.FC<{ words: VoiceWord[] }> = ({ words }) => {
             <span
               key={i}
               style={{
-                color: isActive ? "#FFE14D" : "white",
+                color: isActive ? ACCENT : "white",
                 WebkitTextStroke: "14px black",
                 paintOrder: "stroke fill",
                 textShadow: "0 6px 18px rgba(0,0,0,0.55)",
@@ -211,14 +234,159 @@ const Captions: React.FC<{ words: VoiceWord[] }> = ({ words }) => {
 };
 
 // ---------------------------------------------------------------------------
+// Screen clip with zooms
+
+const ZoomedClip: React.FC<{ src: string; zooms: ClipZoom[] }> = ({ src, zooms }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const t = frame / fps;
+
+  // Idle drift: a slow push that changes direction every beat, so the clip never sits still.
+  // The sine easing has zero speed at each beat boundary, so direction changes are smooth.
+  const beat = Math.floor(t / BEAT_SEC);
+  const p = Easing.inOut(Easing.sin)((t % BEAT_SEC) / BEAT_SEC);
+  const from = driftState(beat);
+  const to = driftState(beat + 1);
+  let scale = lerp(from.s, to.s, p);
+  let x = lerp(from.x, to.x, p);
+  let y = lerp(from.y, to.y, p);
+
+  // A scripted zoom takes over while it runs, blending in and out of the drift.
+  let amount = 0;
+  let active: ClipZoom | null = null;
+  for (const z of zooms) {
+    const a = zoomAmount(z, t);
+    if (a > amount) {
+      amount = a;
+      active = z;
+    }
+  }
+  if (active) {
+    scale = lerp(scale, clamp(active.scale, 1, 3, 1.5), amount);
+    x = lerp(x, clamp(active.x, 0, 1, 0.5), amount);
+    y = lerp(y, clamp(active.y, 0, 1, 0.5), amount);
+  }
+
+  return (
+    <AbsoluteFill style={{ overflow: "hidden" }}>
+      <OffthreadVideo
+        src={src}
+        muted
+        style={{
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
+          // Origin inside the frame and scale >= 1, so the edges never show.
+          transformOrigin: `${x * 100}% ${y * 100}%`,
+          transform: `scale(${scale})`,
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
+
+function driftState(beat: number) {
+  return {
+    s: 1.03 + random(`drift-s-${beat}`) * 0.05,
+    x: 0.35 + random(`drift-x-${beat}`) * 0.3,
+    y: 0.35 + random(`drift-y-${beat}`) * 0.3,
+  };
+}
+
+/** 0 outside the zoom, eases to 1 over ZOOM_RAMP_SEC, holds, eases back to 0 at the end. */
+function zoomAmount(z: ClipZoom, t: number): number {
+  const at = clamp(z.at, 0, Infinity, 0);
+  const dur = Math.max(clamp(z.duration ?? 2, 0, 30, 2), ZOOM_RAMP_SEC * 2);
+  if (t < at || t > at + dur) return 0;
+  const ease = Easing.inOut(Easing.cubic);
+  if (t < at + ZOOM_RAMP_SEC) return ease((t - at) / ZOOM_RAMP_SEC);
+  if (t > at + dur - ZOOM_RAMP_SEC) return ease((at + dur - t) / ZOOM_RAMP_SEC);
+  return 1;
+}
+
+function lerp(a: number, b: number, p: number) {
+  return a + (b - a) * p;
+}
+
+/** Clamps v into [min, max]; non-numbers (bad script data) become `fallback`. */
+function clamp(v: unknown, min: number, max: number, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+}
+
+// ---------------------------------------------------------------------------
+// Progress bar
+
+const ProgressBar: React.FC = () => {
+  const frame = useCurrentFrame();
+  const { durationInFrames } = useVideoConfig();
+  const progress = Math.min(1, (frame + 1) / durationInFrames);
+
+  return (
+    <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 8, background: "rgba(255,255,255,0.2)" }}>
+      <div
+        style={{
+          width: `${progress * 100}%`,
+          height: "100%",
+          background: ACCENT,
+          boxShadow: "0 0 12px rgba(255, 225, 77, 0.7)",
+        }}
+      />
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Background and top-third text
+
+const SHAPE_COUNT = 14;
+const SHAPES = Array.from({ length: SHAPE_COUNT }, (_, i) => ({
+  x: random(`shape-x-${i}`),
+  y: random(`shape-y-${i}`),
+  size: 40 + random(`shape-size-${i}`) * 110,
+  rise: 25 + random(`shape-rise-${i}`) * 35, // px per second
+  sway: 20 + random(`shape-sway-${i}`) * 40,
+  spin: (random(`shape-spin-${i}`) - 0.5) * 40, // deg per second
+  opacity: 0.08 + random(`shape-op-${i}`) * 0.1,
+  kind: i % 3, // 0 ring, 1 rounded square, 2 dot
+}));
+
+/** Soft outlines drifting slowly upwards; they wrap around so the screen never empties. */
+const FloatingShapes: React.FC<{ t: number }> = ({ t }) => {
+  const { width, height } = useVideoConfig();
+  return (
+    <>
+      {SHAPES.map((s, i) => {
+        const travel = height + s.size * 2;
+        const y = ((((s.y * travel - t * s.rise) % travel) + travel) % travel) - s.size;
+        const x = s.x * width + Math.sin(t * 0.5 + i) * s.sway;
+        return (
+          <div
+            key={i}
+            style={{
+              position: "absolute",
+              left: x - s.size / 2,
+              top: y,
+              width: s.size,
+              height: s.size,
+              opacity: s.opacity,
+              borderRadius: s.kind === 1 ? s.size * 0.22 : "50%",
+              border: s.kind === 2 ? "none" : "3px solid white",
+              background: s.kind === 2 ? "white" : "transparent",
+              transform: `rotate(${t * s.spin}deg) scale(${s.kind === 2 ? 0.35 : 1})`,
+            }}
+          />
+        );
+      })}
+    </>
+  );
+};
 
 const GradientBackground: React.FC = () => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const t = frame / fps;
-  const angle = (t * 12) % 360;
-  const hue = 225 + Math.sin(t * 0.4) * 25;
+  const angle = (t * 6) % 360;
+  const hue = 225 + Math.sin(t * 0.25) * 25;
 
   const blob = (x: number, y: number, size: number, color: string, speed: number) => (
     <div
@@ -246,13 +414,19 @@ const GradientBackground: React.FC = () => {
       {blob(-100, 300, 700, `hsl(${hue + 160}, 90%, 55%)`, 0.5)}
       {blob(500, 1100, 800, `hsl(${hue + 20}, 90%, 60%)`, 0.35)}
       {blob(200, 1500, 500, `hsl(${hue + 80}, 90%, 55%)`, 0.6)}
+      <FloatingShapes t={t} />
     </AbsoluteFill>
   );
 };
 
-const TopThirdText: React.FC<{ text: string; size: number; motion: boolean }> = ({
+/** Card tilt for each beat: 0 on entry, then alternating left/right. */
+const beatTilt = (beat: number) => (beat <= 0 ? 0 : beat % 2 === 1 ? 1.5 : -1.5);
+
+const TopThirdText: React.FC<{ text: string; size: number; kind: SlotKind; index: number; motion: boolean }> = ({
   text,
   size,
+  kind,
+  index,
   motion,
 }) => {
   const frame = useCurrentFrame(); // relative to the enclosing <Sequence>
@@ -261,16 +435,29 @@ const TopThirdText: React.FC<{ text: string; size: number; motion: boolean }> = 
     extrapolateRight: "clamp",
   });
 
-  let transform: string;
-  if (motion) {
-    const enter = spring({ frame, fps, config: { damping: 12, stiffness: 120 } });
-    const y = interpolate(enter, [0, 1], [120, 0]);
-    const float = Math.sin(frame / 18) * 8;
-    const rotate = interpolate(enter, [0, 1], [-4, 0]);
-    transform = `translateY(${y + float}px) rotate(${rotate}deg) scale(${0.85 + enter * 0.15})`;
+  // Entrance: hook and outro pop in with a bounce, lines slide in from alternating sides.
+  let enter: string;
+  if (kind === "line") {
+    const slide = spring({ frame, fps, config: { damping: 16, stiffness: 140 } });
+    const dir = index % 2 === 0 ? -1 : 1;
+    enter = `translateX(${(1 - slide) * dir * 700}px) rotate(${(1 - slide) * dir * 4}deg)`;
   } else {
-    transform = `scale(${interpolate(frame, [0, FADE_FRAMES], [0.92, 1], { extrapolateRight: "clamp" })})`;
+    // Low damping overshoots past 1 and settles back: the bounce.
+    const pop = spring({ frame, fps, config: { damping: 7, stiffness: 170, mass: 0.8 } });
+    enter = `translateY(${(1 - pop) * 80}px) scale(${interpolate(pop, [0, 1], [0.3, 1])})`;
   }
+
+  // Beat: every BEAT_SEC a quick punch and a tilt change, so long lines don't sit still.
+  const beatFrames = Math.round(BEAT_SEC * fps);
+  const beat = Math.floor(frame / beatFrames);
+  const local = frame - beat * beatFrames;
+  const punch = beat >= 1 ? interpolate(local, [0, 4, 14], [0, 1, 0], { extrapolateRight: "clamp" }) : 0;
+  const settle = spring({ frame: local, fps, config: { damping: 18, stiffness: 160 } });
+  const tilt = lerp(beatTilt(beat - 1), beatTilt(beat), beat >= 1 ? settle : 1);
+  const float = motion ? Math.sin(frame / 18) * 8 : 0;
+
+  const transform = `${enter} translateY(${float}px) scale(${1 + punch * 0.06}) rotate(${tilt}deg)`;
+  const borderAlpha = (motion ? 0.25 : 0) + punch * 0.75;
 
   return (
     <AbsoluteFill
@@ -292,7 +479,9 @@ const TopThirdText: React.FC<{ text: string; size: number; motion: boolean }> = 
           color: "white",
           textAlign: "center",
           backgroundColor: motion ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.55)",
-          border: motion ? "2px solid rgba(255,255,255,0.25)" : "none",
+          border: `2px solid rgba(255, 225, 77, ${borderAlpha})`,
+          // Hook and outro get a yellow accent bar so they read as the "big" moments.
+          boxShadow: kind === "line" ? "none" : `inset 0 -8px 0 ${ACCENT}`,
           borderRadius: 28,
           padding: "28px 40px",
           textShadow: "0 4px 16px rgba(0,0,0,0.6)",
