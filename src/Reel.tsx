@@ -2,6 +2,7 @@ import {
   AbsoluteFill,
   Easing,
   Html5Audio,
+  Img,
   OffthreadVideo,
   Sequence,
   interpolate,
@@ -11,6 +12,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
+import { alpha, backgroundGradient, caption, colors, fonts, gradient, logo, radius } from "./brand";
 import type { ReelScript } from "./types";
 
 const HOOK_SEC = 2;
@@ -22,7 +24,6 @@ const OUTRO_TEXT = "Link in Bio · rezumo.eu";
 const BEAT_SEC = 2.5;
 /** Ramp time into and out of a screen-clip zoom. */
 const ZOOM_RAMP_SEC = 0.6;
-const ACCENT = "#FFE14D";
 
 export type VoiceWord = {
   word: string;
@@ -67,7 +68,7 @@ export const Reel: React.FC<ReelProps> = ({ hook, lines, screenClip, voice, zoom
   const motion = !screenClip;
 
   return (
-    <AbsoluteFill style={{ backgroundColor: "black" }}>
+    <AbsoluteFill style={{ backgroundColor: colors.background }}>
       {screenClip ? (
         <ZoomedClip
           src={/^https?:\/\//.test(screenClip) ? screenClip : staticFile(screenClip)}
@@ -91,6 +92,11 @@ export const Reel: React.FC<ReelProps> = ({ hook, lines, screenClip, voice, zoom
           <Captions words={voice.words} />
         </>
       )}
+
+      {/* Corner logo until the end card, which shows the logo itself. */}
+      <Sequence durationInFrames={slots[slots.length - 1]!.from} layout="none">
+        <CornerLogo />
+      </Sequence>
 
       <ProgressBar />
     </AbsoluteFill>
@@ -203,9 +209,9 @@ const Captions: React.FC<{ words: VoiceWord[] }> = ({ words }) => {
           columnGap: "0.4em",
           rowGap: "0.05em",
           transform: `scale(${0.85 + pop * 0.15})`,
-          fontFamily: "Inter, 'Helvetica Neue', Arial, sans-serif",
-          fontWeight: 900,
-          fontSize: 92,
+          fontFamily: caption.fontFamily,
+          fontWeight: caption.fontWeight,
+          fontSize: caption.fontSize,
           lineHeight: 1.1,
           textAlign: "center",
         }}
@@ -216,10 +222,10 @@ const Captions: React.FC<{ words: VoiceWord[] }> = ({ words }) => {
             <span
               key={i}
               style={{
-                color: isActive ? ACCENT : "white",
-                WebkitTextStroke: "14px black",
+                color: isActive ? caption.highlight : caption.color,
+                WebkitTextStroke: `14px ${isActive ? caption.highlightStroke : caption.stroke}`,
                 paintOrder: "stroke fill",
-                textShadow: "0 6px 18px rgba(0,0,0,0.55)",
+                textShadow: `0 6px 18px ${alpha(colors.primary, 0.45)}`,
                 transform: isActive ? "scale(1.08)" : "none",
                 display: "inline-block",
               }}
@@ -322,13 +328,14 @@ const ProgressBar: React.FC = () => {
   const progress = Math.min(1, (frame + 1) / durationInFrames);
 
   return (
-    <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 8, background: "rgba(255,255,255,0.2)" }}>
+    <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 8, background: alpha(colors.primary, 0.18) }}>
       <div
         style={{
           width: `${progress * 100}%`,
           height: "100%",
-          background: ACCENT,
-          boxShadow: "0 0 12px rgba(255, 225, 77, 0.7)",
+          background: colors.primary,
+          // Thin light edge so the near-black bar still shows on a dark screen clip.
+          boxShadow: `0 2px 0 ${alpha(colors.surface, 0.7)}`,
         }}
       />
     </div>
@@ -370,8 +377,8 @@ const FloatingShapes: React.FC<{ t: number }> = ({ t }) => {
               height: s.size,
               opacity: s.opacity,
               borderRadius: s.kind === 1 ? s.size * 0.22 : "50%",
-              border: s.kind === 2 ? "none" : "3px solid white",
-              background: s.kind === 2 ? "white" : "transparent",
+              border: s.kind === 2 ? "none" : `3px solid ${gradient.shapes}`,
+              background: s.kind === 2 ? gradient.shapes : "transparent",
               transform: `rotate(${t * s.spin}deg) scale(${s.kind === 2 ? 0.35 : 1})`,
             }}
           />
@@ -386,7 +393,6 @@ const GradientBackground: React.FC = () => {
   const { fps } = useVideoConfig();
   const t = frame / fps;
   const angle = (t * 6) % 360;
-  const hue = 225 + Math.sin(t * 0.25) * 25;
 
   const blob = (x: number, y: number, size: number, color: string, speed: number) => (
     <div
@@ -407,13 +413,13 @@ const GradientBackground: React.FC = () => {
   return (
     <AbsoluteFill
       style={{
-        background: `linear-gradient(${angle}deg, hsl(${hue}, 70%, 18%), hsl(${hue + 50}, 75%, 32%), hsl(${hue + 110}, 70%, 22%))`,
+        background: backgroundGradient(angle),
         overflow: "hidden",
       }}
     >
-      {blob(-100, 300, 700, `hsl(${hue + 160}, 90%, 55%)`, 0.5)}
-      {blob(500, 1100, 800, `hsl(${hue + 20}, 90%, 60%)`, 0.35)}
-      {blob(200, 1500, 500, `hsl(${hue + 80}, 90%, 55%)`, 0.6)}
+      {blob(-100, 300, 700, gradient.blobs[0], 0.5)}
+      {blob(500, 1100, 800, gradient.blobs[1], 0.35)}
+      {blob(200, 1500, 500, gradient.blobs[2], 0.6)}
       <FloatingShapes t={t} />
     </AbsoluteFill>
   );
@@ -457,7 +463,12 @@ const TopThirdText: React.FC<{ text: string; size: number; kind: SlotKind; index
   const float = motion ? Math.sin(frame / 18) * 8 : 0;
 
   const transform = `${enter} translateY(${float}px) scale(${1 + punch * 0.06}) rotate(${tilt}deg)`;
-  const borderAlpha = (motion ? 0.25 : 0) + punch * 0.75;
+  // Hook and end card use Rezumo's dark "ink" box and headline font; lines are white cards.
+  const ink = kind !== "line";
+  const fill = ink ? colors.primary : colors.surface;
+  const fg = ink ? colors.surface : colors.text;
+  // The border flashes on each beat: towards the text colour, so it shows on either card.
+  const borderColor = alpha(fg, punch * 0.8);
 
   return (
     <AbsoluteFill
@@ -472,23 +483,56 @@ const TopThirdText: React.FC<{ text: string; size: number; kind: SlotKind; index
         style={{
           opacity,
           transform,
-          fontFamily: "Inter, 'Helvetica Neue', Arial, sans-serif",
-          fontWeight: 900,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: 24,
+          fontFamily: ink ? fonts.display : fonts.body,
+          fontWeight: ink ? fonts.displayWeight : 700,
+          letterSpacing: ink ? fonts.displayTracking : "normal",
           fontSize: size,
           lineHeight: 1.15,
-          color: "white",
+          color: fg,
           textAlign: "center",
-          backgroundColor: motion ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.55)",
-          border: `2px solid rgba(255, 225, 77, ${borderAlpha})`,
-          // Hook and outro get a yellow accent bar so they read as the "big" moments.
-          boxShadow: kind === "line" ? "none" : `inset 0 -8px 0 ${ACCENT}`,
-          borderRadius: 28,
+          backgroundColor: fill,
+          border: `3px solid ${ink ? borderColor : punch > 0 ? borderColor : colors.border}`,
+          borderRadius: radius.box,
           padding: "28px 40px",
-          textShadow: "0 4px 16px rgba(0,0,0,0.6)",
+          boxShadow: `0 20px 48px ${alpha(colors.primary, 0.18)}`,
         }}
       >
+        {kind === "outro" && <LogoMark size={120} />}
         {text}
       </div>
     </AbsoluteFill>
+  );
+};
+
+/** The Rezumo mark on a white chip, so it reads on the clip and the dark end card alike. */
+const LogoMark: React.FC<{ size: number }> = ({ size }) => (
+  <div
+    style={{
+      width: size,
+      height: size,
+      borderRadius: size * 0.24,
+      backgroundColor: colors.surface,
+      border: `2px solid ${colors.border}`,
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+    }}
+  >
+    <Img src={staticFile(logo)} style={{ width: "72%", height: "72%", objectFit: "contain" }} />
+  </div>
+);
+
+/** Small logo in the top-left corner, under the progress bar. */
+const CornerLogo: React.FC = () => {
+  const frame = useCurrentFrame();
+  const opacity = interpolate(frame, [0, FADE_FRAMES * 2], [0, 1], { extrapolateRight: "clamp" });
+  return (
+    <div style={{ position: "absolute", top: 36, left: 40, opacity }}>
+      <LogoMark size={72} />
+    </div>
   );
 };
