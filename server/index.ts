@@ -246,6 +246,7 @@ app.post("/api/reels/:id/revise", express.json({ limit: "20kb" }), (req, res) =>
       id: job.id,
       hook: revised.hook,
       lines: revised.lines,
+      scenes: revised.scenes,
       durationSec: revised.durationSec,
     };
   });
