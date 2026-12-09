@@ -1,7 +1,6 @@
-// One brand config for every reel. Colours and fonts are copied from the Rezumo frontend's
-// design tokens (ai-application-assistant/frontend/src/styles.scss, light theme).
-import { loadFont as loadFigtree } from "@remotion/google-fonts/Figtree";
-import { loadFont as loadNewsreader } from "@remotion/google-fonts/Newsreader";
+// One brand config for every reel. Colours are copied from the Rezumo frontend's design tokens
+// (ai-application-assistant/frontend/src/styles.scss, light theme).
+import { loadFont as loadJakarta } from "@remotion/google-fonts/PlusJakartaSans";
 
 export const colors = {
   /** --accent / --button-bg (stone-900): Rezumo's accent is near-black, the site has no brand hue. */
@@ -24,8 +23,6 @@ export const colors = {
   success: "#16A34A",
   /** --danger */
   error: "#DC2626",
-  /** The logo mark's own colour (logo.svg). */
-  logo: "#5B4FD6",
 } as const;
 
 /** A colour from the palette at the given opacity (0–1). */
@@ -34,34 +31,59 @@ export function alpha(hex: string, a: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
 }
 
-// Rezumo: Figtree for all text, Newsreader 500 for headlines. Heavier Figtree weights are loaded
-// for captions, which need to read at a glance on a phone.
-const figtree = loadFigtree("normal", { weights: ["500", "600", "700", "800"], subsets: ["latin", "latin-ext"] });
-const newsreader = loadNewsreader("normal", { weights: ["500"], subsets: ["latin", "latin-ext"] });
+// 600 and 800 as specified; 700 too, because captions use it and the browser would otherwise
+// render 700 with the 800 face.
+const jakarta = loadJakarta("normal", { weights: ["600", "700", "800"], subsets: ["latin", "latin-ext"] });
 
 export const fonts = {
-  /** --font */
-  body: `${figtree.fontFamily}, system-ui, -apple-system, 'Segoe UI', sans-serif`,
-  /** --font-display (hook and end card) */
-  display: `${newsreader.fontFamily}, Georgia, 'Times New Roman', serif`,
-  displayWeight: 500,
-  /** --display-tracking */
-  displayTracking: "-0.01em",
+  family: `${jakarta.fontFamily}, system-ui, -apple-system, 'Segoe UI', sans-serif`,
 } as const;
 
-/** Path under /public, for staticFile(). Copied from Rezumo's public/brand/logo-mark.svg. */
-export const logo = "brand/logo.svg";
+/** Subtle shadow for text and boxes over any background. */
+export const shadow = "0 4px 20px rgba(0, 0, 0, 0.35)";
+
+/** Text styles for a 1080×1920 frame. */
+export const type = {
+  // minFontSize: text that won't fit its line limit at fontSize shrinks down to this, never
+  // further; only past that is it cut off.
+  hook: { fontSize: 84, minFontSize: 50, fontWeight: 800, lineHeight: 1.1, maxLines: 2, maxWidth: 900 },
+  /** On-screen lines after the hook. */
+  line: { fontSize: 64, minFontSize: 48, fontWeight: 800, lineHeight: 1.15, maxLines: 3, maxWidth: 900 },
+  /** Small text, e.g. the URL on the end card. */
+  small: { fontSize: 44, fontWeight: 600, lineHeight: 1.2 },
+} as const;
 
 export const caption = {
-  fontFamily: fonts.body,
-  fontWeight: 800,
-  fontSize: 92,
+  fontSize: 60,
+  /** Smallest size a long chunk may shrink to so it still fits in two lines. */
+  minFontSize: 44,
+  fontWeight: 700,
+  lineHeight: 1.2,
+  maxLines: 2,
+  /** Words shown at a time. */
+  minWords: 3,
+  maxWords: 4,
   color: colors.surface,
-  stroke: colors.primary,
-  /** The word being spoken. Primary is near-black, so the active word swaps fill and stroke. */
+  /** Soft dark pill behind the words. */
+  pill: alpha(colors.primary, 0.6),
+  /**
+   * The word being spoken is set in the primary colour. Primary is near-black, so it sits on a
+   * light highlight to stay readable on the dark pill.
+   */
   highlight: colors.primary,
-  highlightStroke: colors.surface,
+  highlightBackground: colors.surface,
 } as const;
+
+/** Path under /public, for staticFile(). Shown exactly as the file is: never recoloured. */
+export const logo = {
+  src: "brand/logo.svg",
+  /** Width in px. */
+  cornerWidth: 90,
+  endCardWidth: 220,
+} as const;
+
+/** TikTok UI covers the top, the bottom (caption, buttons) and the right edge. */
+export const safeZone = { top: 120, bottom: 400, side: 80 } as const;
 
 /** Background without a screen clip: Rezumo's warm neutrals (hero gradient: stone-100 → stone-50). */
 export const gradient = {

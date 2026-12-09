@@ -12,14 +12,15 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { alpha, backgroundGradient, caption, colors, fonts, gradient, logo, radius } from "./brand";
+import { alpha, backgroundGradient, caption, colors, fonts, gradient, logo, radius, safeZone, shadow, type } from "./brand";
 import type { ReelScript } from "./types";
 
 const HOOK_SEC = 2;
 const OUTRO_SEC = 2;
 const END_CARD_SEC = 1.5;
 const FADE_FRAMES = 6;
-const OUTRO_TEXT = "Link in Bio · rezumo.eu";
+const OUTRO_TITLE = "Link in Bio";
+const OUTRO_URL = "rezumo.eu";
 /** Something on screen changes at least this often (text punch, camera drift). */
 const BEAT_SEC = 2.5;
 /** Ramp time into and out of a screen-clip zoom. */
@@ -57,7 +58,7 @@ export type ClipZoom = {
 export type ReelProps = ReelScript & { voice?: VoiceTrack | null; zooms?: ClipZoom[] | null };
 
 type SlotKind = "hook" | "line" | "outro";
-type Slot = { text: string; from: number; dur: number; size: number; kind: SlotKind; index: number };
+type Slot = { text: string; from: number; dur: number; kind: SlotKind; index: number };
 
 export const Reel: React.FC<ReelProps> = ({ hook, lines, screenClip, voice, zooms }) => {
   const { fps, durationInFrames } = useVideoConfig();
@@ -81,7 +82,11 @@ export const Reel: React.FC<ReelProps> = ({ hook, lines, screenClip, voice, zoom
       {slots.map((s, i) =>
         s.dur > 0 ? (
           <Sequence key={i} from={s.from} durationInFrames={s.dur} layout="none">
-            <TopThirdText text={s.text} size={s.size} kind={s.kind} index={s.index} motion={motion} />
+            {s.kind === "outro" ? (
+              <EndCard title={s.text} url={OUTRO_URL} />
+            ) : (
+              <TopThirdText text={s.text} kind={s.kind} index={s.index} motion={motion} />
+            )}
           </Sequence>
         ) : null,
       )}
@@ -109,16 +114,16 @@ function evenSlots(hook: string, lines: string[], fps: number, total: number): S
   const outroStart = total - OUTRO_SEC * fps;
   const perLine = lines.length > 0 ? Math.floor(Math.max(0, outroStart - hookFrames) / lines.length) : 0;
 
-  const slots: Slot[] = [{ text: hook, from: 0, dur: hookFrames, size: 96, kind: "hook", index: 0 }];
+  const slots: Slot[] = [{ text: hook, from: 0, dur: hookFrames, kind: "hook", index: 0 }];
   if (perLine > 0) {
     lines.forEach((line, i) => {
       const from = hookFrames + i * perLine;
       // Last line absorbs rounding leftovers so there is no gap before the outro.
       const dur = i === lines.length - 1 ? outroStart - from : perLine;
-      slots.push({ text: line, from, dur, size: 72, kind: "line", index: i });
+      slots.push({ text: line, from, dur, kind: "line", index: i });
     });
   }
-  slots.push({ text: OUTRO_TEXT, from: outroStart, dur: total - outroStart, size: 80, kind: "outro", index: 0 });
+  slots.push({ text: OUTRO_TITLE, from: outroStart, dur: total - outroStart, kind: "outro", index: 0 });
   return slots;
 }
 
@@ -132,9 +137,9 @@ function voiceSlots(hook: string, lines: string[], voice: VoiceTrack, fps: numbe
     const from = Math.min(starts[i]!, outroStart);
     const to = Math.min(i + 1 < texts.length ? starts[i + 1]! : outroStart, outroStart);
     const kind: SlotKind = i === 0 ? "hook" : "line";
-    return { text, from, dur: Math.max(0, to - from), size: i === 0 ? 96 : 72, kind, index: Math.max(0, i - 1) };
+    return { text, from, dur: Math.max(0, to - from), kind, index: Math.max(0, i - 1) };
   });
-  slots.push({ text: OUTRO_TEXT, from: outroStart, dur: total - outroStart, size: 80, kind: "outro", index: 0 });
+  slots.push({ text: OUTRO_TITLE, from: outroStart, dur: total - outroStart, kind: "outro", index: 0 });
   return slots;
 }
 
@@ -154,8 +159,9 @@ function buildChunks(words: VoiceWord[]): Chunk[] {
 
   const groups: VoiceWord[][] = [];
   for (const segWords of [...bySegment.entries()].sort((a, b) => a[0] - b[0]).map((e) => e[1])) {
-    // Split n words into ceil(n / 4) groups of near-equal size (mostly 3–4 words).
-    const count = Math.ceil(segWords.length / 4);
+    // Split n words into ceil(n / max) groups of near-equal size: 3–4 words, except for parts
+    // with fewer than 3 words (and 5-word parts, which become 3 + 2).
+    const count = Math.ceil(segWords.length / caption.maxWords);
     let i = 0;
     for (let g = 0; g < count; g++) {
       const size = Math.round((segWords.length - i) / (count - g));
@@ -189,6 +195,7 @@ const Captions: React.FC<{ words: VoiceWord[] }> = ({ words }) => {
 
   const chunkFrame = frame - Math.round(chunk.from * fps);
   const pop = spring({ frame: chunkFrame, fps, config: { damping: 14, stiffness: 200 }, durationInFrames: 8 });
+  const fontSize = fitCaptionSize(chunk.words.map((w) => w.word));
 
   return (
     <AbsoluteFill
@@ -197,47 +204,113 @@ const Captions: React.FC<{ words: VoiceWord[] }> = ({ words }) => {
         height: "33.33%",
         justifyContent: "center",
         alignItems: "center",
-        padding: "0 60px",
+        padding: `0 ${safeZone.side}px`,
       }}
     >
       <div
         style={{
-          display: "flex",
-          flexWrap: "wrap",
-          justifyContent: "center",
-          // Wide enough for the 14px outline plus the active word's scale-up.
-          columnGap: "0.4em",
-          rowGap: "0.05em",
-          transform: `scale(${0.85 + pop * 0.15})`,
-          fontFamily: caption.fontFamily,
-          fontWeight: caption.fontWeight,
-          fontSize: caption.fontSize,
-          lineHeight: 1.1,
-          textAlign: "center",
+          maxWidth: CAPTION_PILL_WIDTH,
+          padding: `${CAPTION_PAD_Y}px ${CAPTION_PAD_X}px`,
+          borderRadius: radius.box,
+          backgroundColor: caption.pill,
+          boxShadow: shadow,
+          transform: `scale(${0.9 + pop * 0.1})`,
         }}
       >
-        {chunk.words.map((w, i) => {
-          const isActive = i === active && t >= w.start;
-          return (
-            <span
-              key={i}
-              style={{
-                color: isActive ? caption.highlight : caption.color,
-                WebkitTextStroke: `14px ${isActive ? caption.highlightStroke : caption.stroke}`,
-                paintOrder: "stroke fill",
-                textShadow: `0 6px 18px ${alpha(colors.primary, 0.45)}`,
-                transform: isActive ? "scale(1.08)" : "none",
-                display: "inline-block",
-              }}
-            >
-              {w.word}
-            </span>
-          );
-        })}
+        <div
+          style={{
+            // Hard stop at two lines; fitCaptionSize already shrinks long chunks to fit.
+            display: "-webkit-box",
+            WebkitBoxOrient: "vertical",
+            WebkitLineClamp: caption.maxLines,
+            overflow: "hidden",
+            overflowWrap: "break-word",
+            fontFamily: fonts.family,
+            fontWeight: caption.fontWeight,
+            fontSize,
+            lineHeight: caption.lineHeight,
+            color: caption.color,
+            textAlign: "center",
+          }}
+        >
+          {chunk.words.map((w, i) => {
+            const isActive = i === active && t >= w.start;
+            return (
+              <span key={i}>
+                {i > 0 && " "}
+                <span
+                  style={{
+                    padding: "0 0.15em",
+                    margin: "0 -0.15em",
+                    borderRadius: 12,
+                    color: isActive ? caption.highlight : caption.color,
+                    backgroundColor: isActive ? caption.highlightBackground : "transparent",
+                  }}
+                >
+                  {w.word}
+                </span>
+              </span>
+            );
+          })}
+        </div>
       </div>
     </AbsoluteFill>
   );
 };
+
+const CAPTION_PAD_X = 32;
+const CAPTION_PAD_Y = 16;
+const CAPTION_PILL_WIDTH = 1080 - 2 * safeZone.side;
+/** Rough average glyph width of Plus Jakarta Sans 700, in em. Slightly generous on purpose. */
+const CAPTION_CHAR_EM = 0.6;
+
+/** Largest caption size (down to caption.minFontSize) at which the words wrap into at most two lines. */
+function fitCaptionSize(words: string[]): number {
+  const width = CAPTION_PILL_WIDTH - 2 * CAPTION_PAD_X;
+  return fitFontSize(words, width, caption.fontSize, caption.minFontSize, caption.maxLines, caption.fontWeight);
+}
+
+/** Largest size from `max` down to `min` at which the words wrap into at most `maxLines` lines. */
+function fitFontSize(words: string[], width: number, max: number, min: number, maxLines: number, weight: number): number {
+  for (let size = max; size > min; size -= 2) {
+    if (wrappedLines(words, width, size, weight) <= maxLines) return size;
+  }
+  return min;
+}
+
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+/** Text width in px, measured with the real font; falls back to an estimate outside a browser. */
+function textWidth(text: string, fontSize: number, weight: number): number {
+  if (measureCtx === undefined) {
+    measureCtx = typeof document !== "undefined" ? document.createElement("canvas").getContext("2d") : null;
+  }
+  if (!measureCtx) return text.length * fontSize * CAPTION_CHAR_EM;
+  measureCtx.font = `${weight} ${fontSize}px ${fonts.family}`;
+  return measureCtx.measureText(text).width;
+}
+
+function wrappedLines(words: string[], width: number, fontSize: number, weight: number): number {
+  // Small safety margin for kerning differences between canvas and layout.
+  width *= 0.97;
+  const space = textWidth(" ", fontSize, weight);
+  let lines = 1;
+  let used = 0;
+  for (const word of words) {
+    const w = textWidth(word, fontSize, weight);
+    if (used > 0 && used + space + w > width) {
+      lines++;
+      used = w;
+    } else {
+      used += (used > 0 ? space : 0) + w;
+    }
+    // A single word wider than the line breaks onto extra lines (overflow-wrap).
+    if (used > width) {
+      lines += Math.ceil(used / width) - 1;
+      used %= width;
+    }
+  }
+  return lines;
+}
 
 // ---------------------------------------------------------------------------
 // Screen clip with zooms
@@ -427,10 +500,23 @@ const GradientBackground: React.FC = () => {
 
 /** Card tilt for each beat: 0 on entry, then alternating left/right. */
 const beatTilt = (beat: number) => (beat <= 0 ? 0 : beat % 2 === 1 ? 1.5 : -1.5);
+/** Extra scale of the beat punch. */
+const PUNCH = 0.04;
 
-const TopThirdText: React.FC<{ text: string; size: number; kind: SlotKind; index: number; motion: boolean }> = ({
+const FRAME_W = 1080;
+/** Widest a box may be so that, even mid-punch, it stays inside the side safe zones. */
+const SAFE_W = FRAME_W - 2 * safeZone.side;
+const CARD_W = Math.floor(SAFE_W / (1 + PUNCH));
+const CARD_PAD_X = 24;
+const CARD_PAD_Y = 24;
+/** Logo height in the corner (the SVG is 4:3). */
+const CORNER_LOGO_H = Math.round((logo.cornerWidth * 3) / 4);
+/** Hook and lines sit below the corner logo, inside the top third. */
+const TEXT_TOP = safeZone.top + CORNER_LOGO_H + 32;
+const TEXT_BOTTOM = 640;
+
+const TopThirdText: React.FC<{ text: string; kind: SlotKind; index: number; motion: boolean }> = ({
   text,
-  size,
   kind,
   index,
   motion,
@@ -441,7 +527,7 @@ const TopThirdText: React.FC<{ text: string; size: number; kind: SlotKind; index
     extrapolateRight: "clamp",
   });
 
-  // Entrance: hook and outro pop in with a bounce, lines slide in from alternating sides.
+  // Entrance: the hook pops in with a bounce, lines slide in from alternating sides.
   let enter: string;
   if (kind === "line") {
     const slide = spring({ frame, fps, config: { damping: 16, stiffness: 140 } });
@@ -462,77 +548,125 @@ const TopThirdText: React.FC<{ text: string; size: number; kind: SlotKind; index
   const tilt = lerp(beatTilt(beat - 1), beatTilt(beat), beat >= 1 ? settle : 1);
   const float = motion ? Math.sin(frame / 18) * 8 : 0;
 
-  const transform = `${enter} translateY(${float}px) scale(${1 + punch * 0.06}) rotate(${tilt}deg)`;
-  // Hook and end card use Rezumo's dark "ink" box and headline font; lines are white cards.
-  const ink = kind !== "line";
-  const fill = ink ? colors.primary : colors.surface;
-  const fg = ink ? colors.surface : colors.text;
+  const transform = `${enter} translateY(${float}px) scale(${1 + punch * PUNCH}) rotate(${tilt}deg)`;
+  // The hook uses Rezumo's dark "ink" box; lines are white cards.
+  const isHook = kind === "hook";
+  const style = isHook ? type.hook : type.line;
+  const fill = isHook ? colors.primary : colors.surface;
+  const fg = isHook ? colors.surface : colors.text;
   // The border flashes on each beat: towards the text colour, so it shows on either card.
-  const borderColor = alpha(fg, punch * 0.8);
+  const borderColor = punch > 0 ? alpha(fg, punch * 0.8) : isHook ? colors.primary : colors.border;
+
+  const textW = Math.min(style.maxWidth, CARD_W - 2 * CARD_PAD_X);
+  // Shrinks only when the text would not fit in its line limit at the full size.
+  const fontSize = fitFontSize(text.split(/\s+/), textW, style.fontSize, style.minFontSize, style.maxLines, style.fontWeight);
 
   return (
-    <AbsoluteFill
+    <div
       style={{
-        height: "33.33%",
+        position: "absolute",
+        top: TEXT_TOP,
+        height: TEXT_BOTTOM - TEXT_TOP,
+        left: safeZone.side,
+        right: safeZone.side,
+        display: "flex",
         justifyContent: "center",
         alignItems: "center",
-        padding: "0 70px",
       }}
     >
       <div
         style={{
           opacity,
           transform,
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          gap: 24,
-          fontFamily: ink ? fonts.display : fonts.body,
-          fontWeight: ink ? fonts.displayWeight : 700,
-          letterSpacing: ink ? fonts.displayTracking : "normal",
-          fontSize: size,
-          lineHeight: 1.15,
-          color: fg,
-          textAlign: "center",
+          maxWidth: CARD_W,
+          padding: `${CARD_PAD_Y}px ${CARD_PAD_X}px`,
           backgroundColor: fill,
-          border: `3px solid ${ink ? borderColor : punch > 0 ? borderColor : colors.border}`,
+          border: `3px solid ${borderColor}`,
           borderRadius: radius.box,
-          padding: "28px 40px",
-          boxShadow: `0 20px 48px ${alpha(colors.primary, 0.18)}`,
+          boxShadow: shadow,
         }}
       >
-        {kind === "outro" && <LogoMark size={120} />}
-        {text}
+        <div
+          style={{
+            maxWidth: textW,
+            display: "-webkit-box",
+            WebkitBoxOrient: "vertical",
+            WebkitLineClamp: style.maxLines,
+            overflow: "hidden",
+            overflowWrap: "break-word",
+            fontFamily: fonts.family,
+            fontWeight: style.fontWeight,
+            fontSize,
+            lineHeight: style.lineHeight,
+            color: fg,
+            textAlign: "center",
+          }}
+        >
+          {text}
+        </div>
       </div>
-    </AbsoluteFill>
+    </div>
   );
 };
 
-/** The Rezumo mark on a white chip, so it reads on the clip and the dark end card alike. */
-const LogoMark: React.FC<{ size: number }> = ({ size }) => (
-  <div
-    style={{
-      width: size,
-      height: size,
-      borderRadius: size * 0.24,
-      backgroundColor: colors.surface,
-      border: `2px solid ${colors.border}`,
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-    }}
-  >
-    <Img src={staticFile(logo)} style={{ width: "72%", height: "72%", objectFit: "contain" }} />
-  </div>
+/** End card: big logo, "Link in Bio" and the URL, centred in the safe area. */
+const EndCard: React.FC<{ title: string; url: string }> = ({ title, url }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const pop = spring({ frame, fps, config: { damping: 7, stiffness: 170, mass: 0.8 } });
+  const opacity = interpolate(frame, [0, FADE_FRAMES], [0, 1], { extrapolateRight: "clamp" });
+
+  return (
+    <div
+      style={{
+        position: "absolute",
+        inset: `${safeZone.top}px ${safeZone.side}px ${safeZone.bottom}px`,
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "center",
+      }}
+    >
+      <div
+        style={{
+          opacity,
+          transform: `translateY(${(1 - pop) * 80}px) scale(${interpolate(pop, [0, 1], [0.3, 1])})`,
+          maxWidth: SAFE_W,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: 28,
+          padding: "56px 64px",
+          backgroundColor: colors.surface,
+          borderRadius: radius.box,
+          boxShadow: shadow,
+          fontFamily: fonts.family,
+          textAlign: "center",
+        }}
+      >
+        <Logo width={logo.endCardWidth} />
+        <div style={{ ...textStyle(type.hook), color: colors.text }}>{title}</div>
+        <div style={{ ...textStyle(type.small), color: colors.textSecondary }}>{url}</div>
+      </div>
+    </div>
+  );
+};
+
+function textStyle(s: { fontSize: number; fontWeight: number; lineHeight: number }) {
+  return { fontSize: s.fontSize, fontWeight: s.fontWeight, lineHeight: s.lineHeight };
+}
+
+/** The logo file exactly as it is: no chip, no recolouring. */
+const Logo: React.FC<{ width: number }> = ({ width }) => (
+  <Img src={staticFile(logo.src)} style={{ width, height: "auto", display: "block" }} />
 );
 
-/** Small logo in the top-left corner, under the progress bar. */
+/** Small logo in the top-left corner, inside the safe zone. */
 const CornerLogo: React.FC = () => {
   const frame = useCurrentFrame();
   const opacity = interpolate(frame, [0, FADE_FRAMES * 2], [0, 1], { extrapolateRight: "clamp" });
   return (
-    <div style={{ position: "absolute", top: 36, left: 40, opacity }}>
-      <LogoMark size={72} />
+    <div style={{ position: "absolute", top: safeZone.top, left: safeZone.side, opacity }}>
+      <Logo width={logo.cornerWidth} />
     </div>
   );
 };
