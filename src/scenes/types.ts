@@ -29,7 +29,16 @@ export type Scene = {
 export const MAX_WORDS = 4;
 export const SCENES_MIN = 10;
 export const SCENES_MAX = 20;
-export const END_CARD_TEXT_DE = "Kostenlos in der Beta";
+/** The end card line, by language. Fixed text, so it may exceed MAX_WORDS. */
+export const END_CARD_TEXT = { de: "Folg für mehr Bewerbungstipps", en: "Follow for more CV tips" } as const;
+
+/** Picks the end card line in the scene's language (English if it reads English, else German). */
+function endCardText(s: { text?: string; spoken?: string }): string {
+  const all = `${s.text ?? ""} ${s.spoken ?? ""}`;
+  if (/\bfollow\b/i.test(all)) return END_CARD_TEXT.en;
+  if (/\bfolg/i.test(all)) return END_CARD_TEXT.de;
+  return /\b(the|you|your|and|for|is|more)\b/i.test(all) ? END_CARD_TEXT.en : END_CARD_TEXT.de;
+}
 
 export function splitWords(s: string | null | undefined): string[] {
   return (s ?? "").trim().split(/\s+/).filter(Boolean);
@@ -45,7 +54,9 @@ export function sanitizeScene(s: Scene): Scene {
   const text = firstWords(s.text, MAX_WORDS) || firstWords(s.spoken, MAX_WORDS);
   const out: Scene = { text, spoken: (s.spoken ?? "").trim() || text, visual, accentWord: s.accentWord?.trim() || null };
 
-  if (visual === "keywords") {
+  if (visual === "endCard") {
+    out.text = endCardText(s);
+  } else if (visual === "keywords") {
     const chips: Chip[] = [];
     let used = 0;
     for (const c of s.chips ?? []) {
@@ -85,9 +96,11 @@ export function sanitizeScene(s: Scene): Scene {
 export function normalizeScenes(scenes: Scene[]): Scene[] {
   const list = scenes.map(sanitizeScene).filter((s) => s.text || s.spoken);
   const body = list.filter((s) => s.visual !== "endCard").slice(0, SCENES_MAX - 1);
+  // The hook is always big text: it is the one visual that shows its words from frame 0.
+  if (body[0] && body[0].visual !== "bigText") body[0] = sanitizeScene({ ...body[0], visual: "bigText" });
   const end = list.findLast((s) => s.visual === "endCard");
   if (end) return [...body, end];
   // No end card: the last scene becomes one.
   const last = body.pop();
-  return last ? [...body, { ...last, visual: "endCard" }] : body;
+  return last ? [...body, { ...last, visual: "endCard", text: endCardText(last) }] : body;
 }

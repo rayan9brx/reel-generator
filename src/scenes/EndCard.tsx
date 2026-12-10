@@ -1,11 +1,11 @@
 import { Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
-import { colors, fonts, logo, type } from "../brand";
-import { popSpring } from "./layout";
+import { colors, fonts, handle, logo, type } from "../brand";
+import { CONTENT_W, popSpring } from "./layout";
 import type { SceneProps } from "./SceneProps";
-import { END_CARD_TEXT_DE } from "./types";
+import { END_CARD_TEXT } from "./types";
 
-/** Logo, rezumo.eu and "Kostenlos in der Beta" (or the script's translation of it). */
-export const EndCard: React.FC<SceneProps> = ({ scene }) => {
+/** Logo, the account handle and "Follow for more CV tips" (in the script's language). */
+export const EndCard: React.FC<SceneProps> = ({ scene, theme }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const at = (delay: number) => spring({ frame: frame - delay, fps, config: popSpring });
@@ -15,23 +15,43 @@ export const EndCard: React.FC<SceneProps> = ({ scene }) => {
   });
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 44, fontFamily: fonts.family }}>
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: 40,
+        maxWidth: CONTENT_W,
+        fontFamily: fonts.family,
+        textAlign: "center",
+      }}
+    >
       <Img src={staticFile(logo.src)} style={{ width: logo.endCardWidth, height: "auto", ...pop(at(2)) }} />
-      <div style={{ ...pop(at(8)), fontSize: 120, fontWeight: 800, letterSpacing: "-0.02em", color: colors.text }}>
-        rezumo.eu
+      <div
+        style={{
+          ...pop(at(8)),
+          fontSize: type.scene.fontSize,
+          fontWeight: type.scene.fontWeight,
+          lineHeight: type.scene.lineHeight,
+          color: theme.fg,
+          overflowWrap: "anywhere",
+        }}
+      >
+        {handle}
       </div>
       <div
         style={{
           ...pop(at(14)),
           fontSize: type.small.fontSize,
           fontWeight: type.small.fontWeight,
-          color: colors.surface,
+          lineHeight: type.small.lineHeight,
+          color: colors.onPrimary,
           backgroundColor: colors.primary,
           borderRadius: 999,
-          padding: "16px 36px",
+          padding: "14px 32px",
         }}
       >
-        {scene.text || END_CARD_TEXT_DE}
+        {scene.text || END_CARD_TEXT.de}
       </div>
     </div>
   );

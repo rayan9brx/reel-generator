@@ -23,6 +23,7 @@ export const SceneView: React.FC<SceneProps> = (props) => {
   return <View {...props} />;
 };
 
+export { Grain } from "./Grain";
 export { LogoDot } from "./LogoDot";
 export { SceneShell } from "./SceneShell";
 export { TRANSITION_FRAMES } from "./layout";

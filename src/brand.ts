@@ -1,24 +1,29 @@
-// One brand config for every reel. Colours are copied from the Rezumo frontend's design tokens
-// (ai-application-assistant/frontend/src/styles.scss, light theme).
+// One brand config for every reel. Dark mode only: the colours are Rezumo's dark-theme design
+// tokens (ai-application-assistant/frontend/src/styles.scss, .theme-dark).
 import { loadFont as loadJakarta } from "@remotion/google-fonts/PlusJakartaSans";
 
 export const colors = {
-  /** --accent / --button-bg (stone-900): Rezumo's accent is near-black, the site has no brand hue. */
-  primary: "#1C1B19",
-  /** --accent-soft (stone-100): the light tint used for pills and soft highlights. */
-  secondary: "#EFEDE8",
-  /** --bg (stone-50) */
-  background: "#F7F6F3",
+  /**
+   * Dark-theme --accent (= its --text). Only for accents: the highlighted word, markers, list
+   * badges. Text on top of it uses onPrimary.
+   */
+  primary: "#E6EDF3",
+  /** --button-text in the dark theme: dark text on a primary background. */
+  onPrimary: "#0E1116",
+  /** --bg */
+  background: "#0E1116",
   /** --surface */
-  surface: "#FFFFFF",
-  /** --border (stone-200) */
-  border: "#E4E1DA",
-  /** --text (stone-900) */
-  text: "#1C1B19",
-  /** --text-secondary (stone-600) */
-  textSecondary: "#5E5B55",
-  /** --text-muted (stone-500) */
-  muted: "#9A968E",
+  surface: "#1A1A18",
+  /** --surface-raised: color-mix(text 8%, surface) */
+  surfaceRaised: "#2A2B2A",
+  /** --border */
+  border: "#262C36",
+  /** --text */
+  text: "#E6EDF3",
+  /** --text-secondary */
+  textSecondary: "#8B949E",
+  /** --text-muted */
+  muted: "#7D8590",
   /** --success */
   success: "#16A34A",
   /** --danger */
@@ -31,74 +36,39 @@ export function alpha(hex: string, a: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
 }
 
-// 600 and 800 as specified; 700 too, because captions use it and the browser would otherwise
-// render 700 with the 800 face.
+// 600 and 800, plus 700 for chips and cards (otherwise the browser would draw 700 with 800).
 const jakarta = loadJakarta("normal", { weights: ["600", "700", "800"], subsets: ["latin", "latin-ext"] });
 
 export const fonts = {
   family: `${jakarta.fontFamily}, system-ui, -apple-system, 'Segoe UI', sans-serif`,
 } as const;
 
-/** Subtle shadow for text and boxes over any background. */
+/** Subtle shadow for boxes. */
 export const shadow = "0 4px 20px rgba(0, 0, 0, 0.35)";
 
-/** Text styles for a 1080×1920 frame. */
+/** Text sizes for a 1080×1920 frame. Text that doesn't fit maxWidth shrinks down to minFontSize. */
 export const type = {
-  // minFontSize: text that won't fit its line limit at fontSize shrinks down to this, never
-  // further; only past that is it cut off.
-  hook: { fontSize: 84, minFontSize: 50, fontWeight: 800, lineHeight: 1.1, maxLines: 2, maxWidth: 900 },
-  /** On-screen lines after the hook. */
-  line: { fontSize: 64, minFontSize: 48, fontWeight: 800, lineHeight: 1.15, maxLines: 3, maxWidth: 900 },
-  /** Small text, e.g. the URL on the end card. */
-  small: { fontSize: 44, fontWeight: 600, lineHeight: 1.2 },
+  /** bigText scenes. */
+  big: { fontSize: 72, minFontSize: 56, fontWeight: 800, lineHeight: 1.1 },
+  /** Normal scene text: list rows, score label, before/after, end card handle. */
+  scene: { fontSize: 56, minFontSize: 44, fontWeight: 800, lineHeight: 1.15 },
+  /** Cards and chips, and the end card's small line. */
+  small: { fontSize: 40, minFontSize: 32, fontWeight: 700, lineHeight: 1.25 },
+  maxWidth: 860,
 } as const;
 
-export const caption = {
-  fontSize: 60,
-  /** Smallest size a long chunk may shrink to so it still fits in two lines. */
-  minFontSize: 44,
-  fontWeight: 700,
-  lineHeight: 1.2,
-  maxLines: 2,
-  /** Words shown at a time. */
-  minWords: 3,
-  maxWords: 4,
-  color: colors.surface,
-  /** Soft dark pill behind the words. */
-  pill: alpha(colors.primary, 0.6),
-  /**
-   * The word being spoken is set in the primary colour. Primary is near-black, so it sits on a
-   * light highlight to stay readable on the dark pill.
-   */
-  highlight: colors.primary,
-  highlightBackground: colors.surface,
-} as const;
-
-/** Path under /public, for staticFile(). Shown exactly as the file is: never recoloured. */
+/** Path under /public, for staticFile(). The only logo source; shown exactly as the file is, never recoloured. */
 export const logo = {
   src: "brand/logo.svg",
-  /** Width in px. */
-  cornerWidth: 90,
+  /** Width in px on the end card. */
   endCardWidth: 220,
 } as const;
 
+/** Account handle shown on the end card. */
+export const handle = "@your_handle";
+
 /** TikTok UI covers the top, the bottom (caption, buttons) and the right edge. */
 export const safeZone = { top: 120, bottom: 400, side: 80 } as const;
-
-/** Background without a screen clip: Rezumo's warm neutrals (hero gradient: stone-100 → stone-50). */
-export const gradient = {
-  stops: [colors.secondary, colors.background, colors.border] as const,
-  /** Soft blobs drifting over the gradient. */
-  blobs: [colors.border, colors.surface, colors.muted] as const,
-  /** Floating outline shapes. */
-  shapes: colors.primary,
-} as const;
-
-/** linear-gradient() CSS for the background at the given angle. */
-export function backgroundGradient(angleDeg: number): string {
-  const [a, b, c] = gradient.stops;
-  return `linear-gradient(${angleDeg}deg, ${a}, ${b} 50%, ${c})`;
-}
 
 export const radius = {
   /** --radius-box */

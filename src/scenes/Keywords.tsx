@@ -1,10 +1,9 @@
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { colors, fonts, shadow } from "../brand";
+import { colors, fonts, shadow, type } from "../brand";
 import { fitLines } from "./fit";
-import { SAFE, popSpring } from "./layout";
+import { CONTENT_W, popSpring } from "./layout";
 import type { SceneProps } from "./SceneProps";
 
-const WEIGHT = 800;
 const STAGGER = 7;
 
 /** Keyword chips popping in one by one: found in green with a tick, missing in red with a cross. */
@@ -12,21 +11,20 @@ export const Keywords: React.FC<SceneProps> = ({ scene }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const chips = scene.chips ?? [];
-  const padX = 40;
-  const icon = 0.9; // em
+  const t = type.small;
+  const padX = 32;
   const size = fitLines(
     chips.map((c) => c.word),
-    SAFE.width - 2 * padX - 100,
-    96,
-    52,
-    WEIGHT,
+    CONTENT_W - 2 * padX - t.fontSize * 1.3,
+    t.fontSize,
+    t.minFontSize,
+    t.fontWeight,
   );
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 28 }}>
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 22, maxWidth: CONTENT_W }}>
       {chips.map((c, i) => {
         const s = spring({ frame: frame - 4 - i * STAGGER, fps, config: popSpring });
-        const bg = c.found ? colors.success : colors.error;
         return (
           <div
             key={i}
@@ -35,20 +33,21 @@ export const Keywords: React.FC<SceneProps> = ({ scene }) => {
               opacity: interpolate(s, [0, 0.3], [0, 1], { extrapolateRight: "clamp" }),
               display: "flex",
               alignItems: "center",
-              gap: size * 0.3,
-              padding: `${size * 0.18}px ${padX}px`,
+              gap: size * 0.35,
+              padding: `${size * 0.3}px ${padX}px`,
               borderRadius: 999,
-              backgroundColor: bg,
-              color: colors.surface,
+              backgroundColor: c.found ? colors.success : colors.error,
+              color: colors.text,
               boxShadow: shadow,
               fontFamily: fonts.family,
-              fontWeight: WEIGHT,
+              fontWeight: t.fontWeight,
               fontSize: size,
               lineHeight: 1.1,
-              whiteSpace: "nowrap",
+              maxWidth: CONTENT_W,
+              overflowWrap: "break-word",
             }}
           >
-            <Mark found={c.found} size={size * icon} />
+            <Mark found={c.found} size={size * 0.95} />
             {c.word}
           </div>
         );
@@ -57,10 +56,10 @@ export const Keywords: React.FC<SceneProps> = ({ scene }) => {
   );
 };
 
-/** Tick or cross, drawn (not a glyph), in a white circle. */
+/** Tick or cross, drawn (not a glyph), in a light circle. */
 const Mark: React.FC<{ found: boolean; size: number }> = ({ found, size }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" style={{ flexShrink: 0 }}>
-    <circle cx="12" cy="12" r="12" fill={colors.surface} />
+    <circle cx="12" cy="12" r="12" fill={colors.text} />
     <path
       d={found ? "M6.5 12.5 L10.5 16.5 L17.5 8.5" : "M8 8 L16 16 M16 8 L8 16"}
       fill="none"

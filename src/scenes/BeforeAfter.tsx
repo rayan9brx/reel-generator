@@ -1,10 +1,8 @@
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { colors, fonts, shadow } from "../brand";
+import { colors, fonts, shadow, type } from "../brand";
 import { fitLines } from "./fit";
-import { SAFE, popSpring } from "./layout";
+import { CONTENT_W, popSpring } from "./layout";
 import type { SceneProps } from "./SceneProps";
-
-const WEIGHT = 800;
 
 /**
  * The weak line pops in red and gets struck through, then flips over to the improved line in
@@ -15,13 +13,14 @@ export const BeforeAfter: React.FC<SceneProps> = ({ scene, dur }) => {
   const { fps } = useVideoConfig();
   const before = scene.before ?? "";
   const after = scene.after ?? "";
-  const padX = 44;
-  const size = fitLines([before, after], SAFE.width - 2 * padX, 110, 56, WEIGHT);
+  const t = type.scene;
+  const padX = 36;
+  const size = fitLines([before, after], CONTENT_W - 2 * padX, t.fontSize, t.minFontSize, t.fontWeight);
 
   const swap = Math.max(18, Math.round(dur * 0.45));
   const inBefore = spring({ frame, fps, config: popSpring });
   const strike = interpolate(frame, [swap - 14, swap - 4], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
-  // Flip: the before card turns away, the after card turns in.
+  // Flip: the before pill is replaced by the after pill turning in.
   const flip = spring({ frame: frame - swap, fps, config: { damping: 14, stiffness: 140 } });
   const showAfter = frame >= swap;
 
@@ -30,17 +29,18 @@ export const BeforeAfter: React.FC<SceneProps> = ({ scene, dur }) => {
       style={{
         position: "relative",
         transform,
-        padding: `${size * 0.22}px ${padX}px`,
-        borderRadius: size * 0.35,
+        maxWidth: CONTENT_W,
+        padding: `${size * 0.3}px ${padX}px`,
+        borderRadius: size * 0.45,
         backgroundColor: bg,
-        color: colors.surface,
+        color: colors.text,
         boxShadow: shadow,
         fontFamily: fonts.family,
-        fontWeight: WEIGHT,
+        fontWeight: t.fontWeight,
         fontSize: size,
-        lineHeight: 1.05,
-        whiteSpace: "nowrap",
+        lineHeight: t.lineHeight,
         textAlign: "center",
+        overflowWrap: "break-word",
       }}
     >
       {text}
@@ -60,10 +60,10 @@ export const BeforeAfter: React.FC<SceneProps> = ({ scene, dur }) => {
             left: padX * 0.6,
             right: padX * 0.6,
             top: "50%",
-            height: Math.max(8, size * 0.09),
-            marginTop: -Math.max(4, size * 0.045),
+            height: Math.max(5, size * 0.08),
+            marginTop: -Math.max(2.5, size * 0.04),
             borderRadius: 99,
-            backgroundColor: colors.surface,
+            backgroundColor: colors.text,
             transform: `scaleX(${strike})`,
             transformOrigin: "left center",
           }}

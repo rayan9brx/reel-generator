@@ -6,4 +6,6 @@ export type SceneProps = {
   theme: Theme;
   /** Frames this scene is the current one (without the overlap into the next). */
   dur: number;
+  /** The hook: words fully visible on frame 0 and popped in within 0.2 s, no entry delay. */
+  instant?: boolean;
 };

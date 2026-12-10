@@ -1,11 +1,10 @@
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { fonts } from "../brand";
+import { fonts, type } from "../brand";
 import { AccentText } from "./AccentText";
 import { fitLines } from "./fit";
-import { SAFE } from "./layout";
+import { CONTENT_W } from "./layout";
 import type { SceneProps } from "./SceneProps";
 
-const WEIGHT = 800;
 const STAGGER = 6;
 
 /** Three numbered rows sliding in from the left, one after another. */
@@ -13,11 +12,13 @@ export const List: React.FC<SceneProps> = ({ scene, theme }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const rows = scene.rows ?? [];
-  const size = fitLines(rows, SAFE.width - 180, 120, 60, WEIGHT);
-  const badge = size * 1.05;
+  const t = type.scene;
+  const badge = t.fontSize * 1.15;
+  const gap = t.fontSize * 0.4;
+  const size = fitLines(rows, CONTENT_W - badge - gap, t.fontSize, t.minFontSize, t.fontWeight);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: size * 0.45, width: SAFE.width, fontFamily: fonts.family }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: size * 0.5, width: CONTENT_W, fontFamily: fonts.family }}>
       {rows.map((row, i) => {
         const s = spring({ frame: frame - 3 - i * STAGGER, fps, config: { damping: 15, stiffness: 150 } });
         return (
@@ -26,8 +27,8 @@ export const List: React.FC<SceneProps> = ({ scene, theme }) => {
             style={{
               display: "flex",
               alignItems: "center",
-              gap: size * 0.4,
-              transform: `translateX(${(1 - s) * -SAFE.width}px)`,
+              gap,
+              transform: `translateX(${(1 - s) * -CONTENT_W}px)`,
               opacity: interpolate(s, [0, 0.3], [0, 1], { extrapolateRight: "clamp" }),
             }}
           >
@@ -42,8 +43,8 @@ export const List: React.FC<SceneProps> = ({ scene, theme }) => {
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                fontWeight: WEIGHT,
-                fontSize: size * 0.6,
+                fontWeight: 800,
+                fontSize: badge * 0.55,
               }}
             >
               {i + 1}
@@ -52,7 +53,7 @@ export const List: React.FC<SceneProps> = ({ scene, theme }) => {
               text={row}
               accent={scene.accentWord}
               theme={theme}
-              style={{ fontWeight: WEIGHT, fontSize: size, lineHeight: 1.05, color: theme.fg, whiteSpace: "nowrap" }}
+              style={{ fontWeight: t.fontWeight, fontSize: size, lineHeight: t.lineHeight, color: theme.fg, overflowWrap: "break-word", minWidth: 0 }}
             />
           </div>
         );

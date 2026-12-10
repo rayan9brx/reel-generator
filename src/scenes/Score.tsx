@@ -1,12 +1,12 @@
 import { Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { alpha, colors, fonts } from "../brand";
+import { alpha, colors, fonts, type } from "../brand";
 import { AccentText } from "./AccentText";
 import { fitLines } from "./fit";
-import { SAFE, popSpring } from "./layout";
+import { CONTENT_W, popSpring } from "./layout";
 import type { SceneProps } from "./SceneProps";
 
-const R = 250;
-const STROKE = 44;
+const R = 190;
+const STROKE = 32;
 const C = 2 * Math.PI * R;
 
 /** Circular meter counting up to scene.score, label underneath. */
@@ -24,7 +24,8 @@ export const Score: React.FC<SceneProps> = ({ scene, theme, dur }) => {
   });
   const value = Math.round(target * p);
   const color = target >= 50 ? colors.success : colors.error;
-  const labelSize = fitLines([scene.text], SAFE.width, 72, 44, 700);
+  const t = type.scene;
+  const labelSize = fitLines([scene.text], CONTENT_W, t.fontSize, t.minFontSize, t.fontWeight);
   const size = (R + STROKE) * 2;
 
   return (
@@ -33,14 +34,14 @@ export const Score: React.FC<SceneProps> = ({ scene, theme, dur }) => {
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        gap: 48,
+        gap: 40,
         transform: `scale(${interpolate(enter, [0, 1], [0.5, 1])})`,
         fontFamily: fonts.family,
       }}
     >
       <div style={{ position: "relative", width: size, height: size }}>
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ transform: "rotate(-90deg)" }}>
-          <circle cx={size / 2} cy={size / 2} r={R} fill="none" stroke={alpha(theme.fg, 0.15)} strokeWidth={STROKE} />
+          <circle cx={size / 2} cy={size / 2} r={R} fill="none" stroke={alpha(theme.fg, 0.12)} strokeWidth={STROKE} />
           <circle
             cx={size / 2}
             cy={size / 2}
@@ -62,13 +63,13 @@ export const Score: React.FC<SceneProps> = ({ scene, theme, dur }) => {
             justifyContent: "center",
             color: theme.fg,
             fontWeight: 800,
-            fontSize: 190,
+            fontSize: 132,
             letterSpacing: "-0.03em",
             fontVariantNumeric: "tabular-nums",
           }}
         >
           {value}
-          <span style={{ fontSize: 90, marginLeft: 6, color: theme.muted }}>%</span>
+          <span style={{ fontSize: 64, marginLeft: 4, color: theme.muted }}>%</span>
         </div>
       </div>
       {scene.text && (
@@ -76,7 +77,15 @@ export const Score: React.FC<SceneProps> = ({ scene, theme, dur }) => {
           text={scene.text}
           accent={scene.accentWord}
           theme={theme}
-          style={{ fontSize: labelSize, fontWeight: 700, color: theme.fg, textAlign: "center", whiteSpace: "nowrap" }}
+          style={{
+            fontSize: labelSize,
+            fontWeight: t.fontWeight,
+            lineHeight: t.lineHeight,
+            color: theme.fg,
+            textAlign: "center",
+            maxWidth: CONTENT_W,
+            overflowWrap: "break-word",
+          }}
         />
       )}
     </div>

@@ -8,6 +8,8 @@ const MODEL_ID = "eleven_multilingual_v2";
 // Constant bitrate, so the duration follows from the file size.
 const OUTPUT_FORMAT = "mp3_44100_128";
 const BITRATE = 128_000;
+// A bit livelier and faster than the defaults, for short-form reels.
+const VOICE_SETTINGS = { stability: 0.4, similarity_boost: 0.8, style: 0.3, speed: 1.1 };
 
 type Alignment = {
   characters: string[];
@@ -61,7 +63,7 @@ export async function synthesizeVoice(
     {
       method: "POST",
       headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
-      body: JSON.stringify({ text, model_id: MODEL_ID }),
+      body: JSON.stringify({ text, model_id: MODEL_ID, voice_settings: VOICE_SETTINGS }),
     },
   );
   if (!res.ok) {

@@ -1,4 +1,4 @@
-import { safeZone } from "../brand";
+import { safeZone, type } from "../brand";
 
 export const FRAME_W = 1080;
 export const FRAME_H = 1920;
@@ -13,3 +13,6 @@ export const SAFE = {
 export const TRANSITION_FRAMES = 10;
 
 export const popSpring = { damping: 11, stiffness: 160, mass: 0.7 } as const;
+
+/** Widest any text or box may be. */
+export const CONTENT_W = Math.min(type.maxWidth, SAFE.width);
