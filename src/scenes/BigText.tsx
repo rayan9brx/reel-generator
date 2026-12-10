@@ -22,12 +22,17 @@ function twoLines(text: string): string[] {
 /** Stiff and quick: settles in about 5 frames (< 0.2 s at 30 fps), with a small overshoot. */
 const hookSpring = { damping: 14, stiffness: 340, mass: 0.5 } as const;
 
-export const BigText: React.FC<SceneProps> = ({ scene, theme, instant }) => {
+export const BigText: React.FC<SceneProps> = ({ scene, theme, instant, style }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const upper = style?.typography.uppercase ?? false;
   const lines = twoLines(scene.text);
   const t = type.big;
-  const size = fitLines(lines, CONTENT_W, t.fontSize, t.minFontSize, t.fontWeight);
+  // The learned size replaces the brand default; long lines still shrink to fit (never below 40 px).
+  const max = style?.typography.fontSizePx ?? t.fontSize;
+  const min = Math.min(t.minFontSize, max - 8);
+  const measured = upper ? lines.map((l) => l.toUpperCase()) : lines;
+  const size = fitLines(measured, CONTENT_W, max, Math.max(40, min), t.fontWeight);
   const offset = Math.max(3, Math.round(size * 0.07));
 
   return (
@@ -54,6 +59,7 @@ export const BigText: React.FC<SceneProps> = ({ scene, theme, instant }) => {
               textAlign: "center",
               overflowWrap: "break-word",
               textShadow: `${offset}px ${offset}px 0 ${theme.offset}`,
+              textTransform: upper ? "uppercase" : undefined,
             }}
           >
             <AccentText text={line} accent={scene.accentWord} theme={theme} />

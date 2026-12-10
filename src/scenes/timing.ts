@@ -15,7 +15,14 @@ const MIN_FRAMES = 12;
 /** Longest a scene may stay on screen before it is split. */
 export const MAX_SCENE_SEC = 2.5;
 
-export function sceneTimeline(scenes: Scene[], voice: VoiceTiming | null | undefined, fps: number, total: number): TimedScene[] {
+export function sceneTimeline(
+  scenes: Scene[],
+  voice: VoiceTiming | null | undefined,
+  fps: number,
+  total: number,
+  /** Longest a scene may stay on screen (from the style); longer ones are split. */
+  maxSec: number = MAX_SCENE_SEC,
+): TimedScene[] {
   const n = scenes.length;
   if (n === 0) return [];
 
@@ -54,17 +61,17 @@ export function sceneTimeline(scenes: Scene[], voice: VoiceTiming | null | undef
     dur: (i + 1 < n ? starts[i + 1]! : total) - starts[i]!,
   }));
 
-  return timed.flatMap((t, i) => splitLong(t, i, voice, fps));
+  return timed.flatMap((t, i) => splitLong(t, i, voice, fps, maxSec));
 }
 
 /**
- * Cuts a scene longer than MAX_SCENE_SEC into equal beats. The first beat keeps the scene's own
+ * Cuts a scene longer than maxSec into equal beats. The first beat keeps the scene's own
  * visual; every later beat is big text with the words spoken during it (from the voice timing,
  * or an even share of "spoken" when silent), so the screen changes with the voice.
  * The end card stays whole: it is the reel's last, static-by-design frame.
  */
-function splitLong(t: TimedScene, index: number, voice: VoiceTiming | null | undefined, fps: number): TimedScene[] {
-  const max = Math.round(MAX_SCENE_SEC * fps);
+function splitLong(t: TimedScene, index: number, voice: VoiceTiming | null | undefined, fps: number, maxSec: number): TimedScene[] {
+  const max = Math.max(MIN_FRAMES, Math.round(maxSec * fps));
   if (t.dur <= max || t.scene.visual === "endCard") return [t];
 
   const k = Math.ceil(t.dur / max);

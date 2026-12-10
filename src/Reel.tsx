@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { AbsoluteFill, Html5Audio, Sequence, getStaticFiles, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { alpha, colors } from "./brand";
 import { Grain, LogoDot, SceneShell, SceneView, TRANSITION_FRAMES, sceneTimeline, themeSequence, themes } from "./scenes";
+import { safeStyle, type ReelStyle } from "./scenes/style";
 import { normalizeScenes, type Scene } from "./scenes/types";
 import type { ReelScript } from "./types";
 
@@ -21,14 +22,20 @@ export type VoiceTrack = {
   words: VoiceWord[];
 };
 
-export type ReelProps = ReelScript & { voice?: VoiceTrack | null; scenes?: Scene[] | null };
+export type ReelProps = ReelScript & {
+  voice?: VoiceTrack | null;
+  scenes?: Scene[] | null;
+  /** Style rules from data/style.json (clamped to safe limits). Missing = the default look. */
+  style?: ReelStyle | null;
+};
 
-export const Reel: React.FC<ReelProps> = ({ hook, lines, scenes, voice }) => {
+export const Reel: React.FC<ReelProps> = ({ hook, lines, scenes, voice, style }) => {
   const { fps, durationInFrames } = useVideoConfig();
 
   const list = resolveScenes(hook, lines, scenes);
   // Long scenes come back split into several beats, so themes follow the timeline, not the script.
-  const timeline = sceneTimeline(list, voice, fps, durationInFrames);
+  const look = useMemo(() => safeStyle(style), [style]);
+  const timeline = sceneTimeline(list, voice, fps, durationInFrames, look.pacing.sceneSec);
   const themeNames = themeSequence(timeline.map((t) => t.scene.visual));
   const audio = useAudioFiles();
 
@@ -40,8 +47,8 @@ export const Reel: React.FC<ReelProps> = ({ hook, lines, scenes, voice }) => {
         const theme = themes[themeNames[i]!];
         return (
           <Sequence key={i} from={t.from} durationInFrames={Math.max(1, t.dur + (last ? 0 : TRANSITION_FRAMES))} layout="none">
-            <SceneShell index={i} theme={theme} dur={t.dur} last={last}>
-              <SceneView scene={t.scene} theme={theme} dur={t.dur} instant={i === 0} />
+            <SceneShell index={i} theme={theme} dur={t.dur} last={last} style={look}>
+              <SceneView scene={t.scene} theme={theme} dur={t.dur} instant={i === 0} style={look} />
             </SceneShell>
           </Sequence>
         );

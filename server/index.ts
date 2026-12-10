@@ -1,11 +1,24 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import express from "express";
 import multer from "multer";
 import { bundle } from "@remotion/bundler";
 import { renderMedia, selectComposition } from "@remotion/renderer";
 import { readableError } from "./errors.ts";
+import {
+  addReference,
+  deleteReference,
+  getReference,
+  listReferences,
+  proposeStyle,
+  reanalyze,
+  refDir,
+  thumbPath,
+  videoPath,
+} from "./references.ts";
+import { hasStyleFile, readStyle, writeStyle } from "./styleFile.ts";
+import { safeStyle } from "../src/scenes/style.ts";
 import { generateIdeas, generateScript, reviseScript, type Language, type SceneScript } from "./script.ts";
 import { synthesizeVoice, voiceEnabled } from "./voice.ts";
 import { normalizeScenes, SCENE_VISUALS, type Scene } from "../src/scenes/types.ts";
@@ -171,7 +184,8 @@ async function runJob(job: Job, language: Language, makeScript: () => Promise<Sc
       script.durationSec = track.durationSec + END_CARD_SEC;
     }
 
-    const props: ReelProps = { ...script, voice };
+    // The style is frozen into each version, so older versions keep looking the way they did.
+    const props: ReelProps = { ...script, voice, style: readStyle() };
     writeFileSync(path.join(outDir, `${job.id}.json`), JSON.stringify(props, null, 2));
     job.props = props;
     job.status = "ready";
@@ -467,6 +481,99 @@ app.post("/api/reels/:id/scenes", express.json({ limit: "200kb" }), (req, res) =
 
   void runJob(job, reel.language, async () => withScenes(baseScript, job.id, scenes), sameVoice ? base.props.voice : null);
   res.status(202).json({ version: job.version, jobId: job.id });
+});
+
+// ---------------------------------------------------------------------------
+// Reference library and style
+
+const refUpload = multer({
+  storage: multer.diskStorage({
+    destination: refDir,
+    filename: (_req, _file, cb) => cb(null, `${randomBytes(6).toString("hex")}.mp4`),
+  }),
+  limits: { fileSize: 300 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => cb(null, file.mimetype === "video/mp4"),
+});
+
+app.get("/api/references", (_req, res) => {
+  res.json(listReferences());
+});
+
+app.post("/api/references", refUpload.single("video"), (req, res) => {
+  const file = req.file;
+  const drop = () => file && rmSync(file.path, { force: true });
+  const url = String(req.body?.url ?? "").trim();
+  const note = String(req.body?.note ?? "").trim().slice(0, 1000);
+  if (!file) {
+    res.status(400).json({ error: "Upload the reel as an MP4 file." });
+    return;
+  }
+  if (!/^https?:\/\/\S+$/i.test(url) || url.length > 500) {
+    drop();
+    res.status(400).json({ error: "Add the link to the original reel (starting with https://)." });
+    return;
+  }
+  const id = path.basename(file.filename, ".mp4");
+  res.status(201).json(addReference(id, url, note));
+});
+
+app.get("/api/references/:id/thumb.jpg", (req, res) => {
+  const ref = getReference(req.params.id);
+  if (!ref || !existsSync(thumbPath(ref.id))) {
+    res.status(404).end();
+    return;
+  }
+  res.sendFile(thumbPath(ref.id));
+});
+
+app.get("/api/references/:id/video.mp4", (req, res) => {
+  const ref = getReference(req.params.id);
+  if (!ref || !existsSync(videoPath(ref.id))) {
+    res.status(404).end();
+    return;
+  }
+  res.sendFile(videoPath(ref.id));
+});
+
+app.post("/api/references/:id/analyze", (req, res) => {
+  const ref = getReference(req.params.id);
+  if (!ref) {
+    res.status(404).json({ error: "Reference not found." });
+    return;
+  }
+  reanalyze(ref);
+  res.status(202).json(ref);
+});
+
+app.delete("/api/references/:id", (req, res) => {
+  if (!deleteReference(req.params.id)) {
+    res.status(404).json({ error: "Reference not found." });
+    return;
+  }
+  res.status(204).end();
+});
+
+app.get("/api/style", (_req, res) => {
+  res.json({ style: readStyle(), saved: hasStyleFile() });
+});
+
+/** Claude merges all analyses into proposed rules; nothing is saved until PUT /api/style. */
+app.post("/api/style/propose", async (_req, res) => {
+  try {
+    res.json(await proposeStyle());
+  } catch (err) {
+    console.error("Style merge failed:", err);
+    res.status(502).json({ error: readableError(err) });
+  }
+});
+
+app.put("/api/style", express.json({ limit: "50kb" }), (req, res) => {
+  if (!req.body?.style || typeof req.body.style !== "object") {
+    res.status(400).json({ error: "No style to save." });
+    return;
+  }
+  // Clamped again here: whatever the browser sends, only values within the safe limits are saved.
+  res.json({ style: writeStyle(safeStyle(req.body.style)), saved: true });
 });
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

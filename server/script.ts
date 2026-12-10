@@ -3,6 +3,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import type { ReelScript } from "../src/types.ts";
+import type { ReelStyle } from "../src/scenes/style.ts";
+import { readStyle } from "./styleFile.ts";
 import { MAX_WORDS, SCENE_VISUALS, SCENES_MAX, SCENES_MIN, normalizeScenes, type Scene } from "../src/scenes/types.ts";
 
 export type Language = "de" | "en";
@@ -18,15 +20,11 @@ export type Caption = { caption: string; hashtags: string[] };
 export const CAPTION_MAX = 150;
 export const HASHTAG_COUNT = 5;
 
-const MODEL = "claude-sonnet-5-5";
+export const MODEL = "claude-sonnet-5-5";
 const MIN_SEC = 20;
 const MAX_SEC = 45;
 /** Speaking rate of the voice-over at ElevenLabs speed 1.1 (see voice.ts). */
 const WPS = 2.75;
-/** Longest a scene may be on screen; the reel splits longer ones (src/scenes/timing.ts). */
-const MAX_SCENE_SEC = 2.5;
-/** Spoken words that fit into one scene at WPS. */
-const MAX_SPOKEN_WORDS = Math.floor(MAX_SCENE_SEC * WPS * 0.9);
 
 const SceneSchema = z.object({
   text: z.string(),
@@ -47,7 +45,16 @@ const ScriptSchema = z.object({
   hashtags: z.array(z.string()),
 });
 
-const SYSTEM = `You write scripts for short vertical TikTok reels (9:16) with application tips for students and young job
+/**
+ * The script prompt, built per request from data/style.json: the scene length (and so the words per
+ * scene) and the learned hook patterns and notes come from there.
+ */
+function systemPrompt(style: ReelStyle = readStyle()): string {
+  /** Longest a scene may be on screen; the reel splits longer ones (src/scenes/timing.ts). */
+  const MAX_SCENE_SEC = style.pacing.sceneSec;
+  /** Spoken words that fit into one scene at WPS. */
+  const MAX_SPOKEN_WORDS = Math.max(3, Math.floor(MAX_SCENE_SEC * WPS * 0.9));
+  return `You write scripts for short vertical TikTok reels (9:16) with application tips for students and young job
 seekers in Germany (Werkstudent jobs, internships / Praktikum, first jobs): CV tips, why applications get rejected,
 ATS myths, job-ad and interview tips. Pure advice: the reel never promotes or mentions a product, app, tool, company or
 website. The reel is fast kinetic typography: a sequence of ${SCENES_MIN} to ${SCENES_MAX} short full-screen scenes,
@@ -108,7 +115,27 @@ TikTok post text, in the script language, following the same hard rules:
 - "caption": the text posted under the reel, at most ${CAPTION_MAX} characters including spaces. One or two casual
   sentences that tease the tip and make people watch to the end or save the reel. No hashtags, no links, at most one emoji.
 - "hashtags": exactly ${HASHTAG_COUNT} hashtags, each starting with "#", no spaces, relevant to the topic and commonly used on
-  TikTok for application and career tips (e.g. "#bewerbung", "#lebenslauf", "#werkstudent"). No brand or product names.`;
+  TikTok for application and career tips (e.g. "#bewerbung", "#lebenslauf", "#werkstudent"). No brand or product names.` + styleSection(style);
+}
+
+/** The learned style as prompt text; empty while no references have been merged into style.json. */
+function styleSection(style: ReelStyle): string {
+  if (style.basedOn === 0 && style.hook.patterns.length === 0) return "";
+  const lines = [
+    "",
+    "",
+    "Style learned from reference reels. Follow it wherever it does not conflict with the rules above:",
+    `- Pacing: about ${style.pacing.sceneSec} seconds per scene.${style.pacing.notes ? " " + style.pacing.notes : ""}`,
+  ];
+  if (style.typography.notes) lines.push(`- On-screen text: ${style.typography.notes}`);
+  if (style.motion.notes) lines.push(`- Motion (for how the scenes are cut): ${style.motion.notes}`);
+  if (style.hook.patterns.length) {
+    lines.push("- Hook patterns that work (adapt one, never copy a reference word for word):");
+    for (const p of style.hook.patterns) lines.push(`  - ${p}`);
+  }
+  if (style.hook.notes) lines.push(`- Hook: ${style.hook.notes}`);
+  return lines.join("\n");
+}
 
 /** Caption within CAPTION_MAX (cut at a word) and HASHTAG_COUNT clean, unique hashtags. */
 export function cleanCaption(caption: string, hashtags: string[]): Caption {
@@ -127,7 +154,7 @@ export function cleanCaption(caption: string, hashtags: string[]): Caption {
 
 // Created on first use so it always sees the environment the key check sees.
 let anthropic: Anthropic | null = null;
-function client(): Anthropic {
+export function client(): Anthropic {
   anthropic ??= new Anthropic();
   return anthropic;
 }
@@ -184,7 +211,8 @@ export type Revision = {
   hashtags: string[];
 };
 
-const REVISE_SYSTEM = `${SYSTEM}
+function reviseSystem(): string {
+  return `${systemPrompt()}
 
 You are now editing an existing script. You get the current script as JSON and a change request.
 - Change only what the request asks for. Copy every other scene and field exactly, word for word.
@@ -195,6 +223,7 @@ You are now editing an existing script. You get the current script as JSON and a
   and explain briefly in "note", in the same language as the request. Otherwise "note" is an empty string.
 - "caption" and "hashtags": copy them unless the request asks to change them or the content of the reel changed so much
   that they no longer fit (or are empty); then write new ones by the same rules.`;
+}
 
 export async function reviseScript(
   current: SceneScript | (ReelScript & { scenes?: Scene[]; caption?: string; hashtags?: string[] }),
@@ -225,7 +254,7 @@ export async function reviseScript(
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       output_config: { effort: "medium", format: betaZodOutputFormat(ReviseSchema) },
-      system: REVISE_SYSTEM,
+      system: reviseSystem(),
       messages: [
         {
           role: "user",
@@ -252,7 +281,7 @@ export async function reviseScript(
 
 
 /** Runs a Claude request and turns SDK errors into messages the UI can show. */
-async function withClaudeErrors<T>(request: () => Promise<T>): Promise<T> {
+export async function withClaudeErrors<T>(request: () => Promise<T>): Promise<T> {
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new Error("ANTHROPIC_API_KEY is not set. Add it to .env and restart `npm run app`.");
   }
@@ -277,7 +306,7 @@ function requestScript(description: string, langName: string) {
     betas: ["server-side-fallback-2026-07-01"],
     fallbacks: "default",
     output_config: { effort: "medium", format: betaZodOutputFormat(ScriptSchema) },
-    system: SYSTEM,
+    system: systemPrompt(),
     messages: [
       {
         role: "user",
