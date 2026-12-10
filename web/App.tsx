@@ -1,13 +1,28 @@
-import { Route, Routes } from "react-router";
+import { Link, NavLink, Route, Routes } from "react-router";
 import { FormPage } from "./FormPage.tsx";
+import { HistoryPage } from "./HistoryPage.tsx";
 import { ReelPage } from "./ReelPage.tsx";
 
 export function App() {
   return (
-    <Routes>
-      <Route path="/" element={<FormPage />} />
-      <Route path="/reel/:id" element={<ReelPage />} />
-      <Route path="*" element={<FormPage />} />
-    </Routes>
+    <>
+      <header className="site-header">
+        <Link to="/" className="brand">
+          Reel Generator
+        </Link>
+        <nav>
+          <NavLink to="/" end>
+            New reel
+          </NavLink>
+          <NavLink to="/history">History</NavLink>
+        </nav>
+      </header>
+      <Routes>
+        <Route path="/" element={<FormPage />} />
+        <Route path="/reel/:id" element={<ReelPage />} />
+        <Route path="/history" element={<HistoryPage />} />
+        <Route path="*" element={<FormPage />} />
+      </Routes>
+    </>
   );
 }

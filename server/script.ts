@@ -11,7 +11,12 @@ export type Language = "de" | "en";
  * A script made of scenes. hook and lines carry each scene's spoken text (hook = scene 1), so the
  * voice-over speaks one timed part per scene and the rest of the app keeps working unchanged.
  */
-export type SceneScript = ReelScript & { scenes: Scene[] };
+export type SceneScript = ReelScript & { scenes: Scene[]; caption?: string; hashtags?: string[] };
+
+/** TikTok post text that goes with a reel. */
+export type Caption = { caption: string; hashtags: string[] };
+export const CAPTION_MAX = 150;
+export const HASHTAG_COUNT = 5;
 
 const MODEL = "claude-sonnet-5-5";
 const MIN_SEC = 20;
@@ -38,6 +43,8 @@ const SceneSchema = z.object({
 const ScriptSchema = z.object({
   scenes: z.array(SceneSchema),
   durationSec: z.number(),
+  caption: z.string(),
+  hashtags: z.array(z.string()),
 });
 
 const SYSTEM = `You write scripts for short vertical TikTok reels (9:16) with application tips for students and young job
@@ -95,7 +102,28 @@ Hard rules:
   when the description gives the score; otherwise pick another visual.
 - Keyword chips and before/after lines are illustrative examples, never claims about results or averages.
 - No guarantees or promises of outcomes (e.g. "guaranteed job", "100% success", "never get rejected again").
-- No emojis or hashtags. Plain, natural wording a native speaker would use.`;
+- No emojis or hashtags in the scenes. Plain, natural wording a native speaker would use.
+
+TikTok post text, in the script language, following the same hard rules:
+- "caption": the text posted under the reel, at most ${CAPTION_MAX} characters including spaces. One or two casual
+  sentences that tease the tip and make people watch to the end or save the reel. No hashtags, no links, at most one emoji.
+- "hashtags": exactly ${HASHTAG_COUNT} hashtags, each starting with "#", no spaces, relevant to the topic and commonly used on
+  TikTok for application and career tips (e.g. "#bewerbung", "#lebenslauf", "#werkstudent"). No brand or product names.`;
+
+/** Caption within CAPTION_MAX (cut at a word) and HASHTAG_COUNT clean, unique hashtags. */
+export function cleanCaption(caption: string, hashtags: string[]): Caption {
+  let text = caption.replace(/s+/g, " ").replace(/(^|s)#S+/g, "").trim();
+  if (text.length > CAPTION_MAX) {
+    const cut = text.slice(0, CAPTION_MAX - 1);
+    text = `${cut.slice(0, Math.max(cut.lastIndexOf(" "), CAPTION_MAX / 2)).trimEnd()}…`;
+  }
+  const tags: string[] = [];
+  for (const raw of hashtags) {
+    const tag = "#" + raw.replace(/^#+/, "").replace(/[^p{L}p{N}_]/gu, "");
+    if (tag.length > 1 && !tags.some((t) => t.toLowerCase() === tag.toLowerCase())) tags.push(tag);
+  }
+  return { caption: text, hashtags: tags.slice(0, HASHTAG_COUNT) };
+}
 
 // Created on first use so it always sees the environment the key check sees.
 let anthropic: Anthropic | null = null;
@@ -128,7 +156,7 @@ export async function generateScript(id: string, description: string, language: 
   const out = response.parsed_output;
   if (!out) throw new Error(`Claude returned no usable script (stop_reason: ${response.stop_reason}).`);
 
-  return { id, ...toScript(out.scenes, out.durationSec), screenClip: null };
+  return { id, ...toScript(out.scenes, out.durationSec), ...cleanCaption(out.caption, out.hashtags), screenClip: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -141,6 +169,8 @@ const ReviseSchema = z.object({
   voice: z.enum(["unchanged", "male", "female"]),
   /** Empty, or a short note on any part of the request that could not be done. */
   note: z.string(),
+  caption: z.string(),
+  hashtags: z.array(z.string()),
 });
 
 export type Revision = {
@@ -150,6 +180,8 @@ export type Revision = {
   durationSec: number;
   voice: "unchanged" | "male" | "female";
   note: string;
+  caption: string;
+  hashtags: string[];
 };
 
 const REVISE_SYSTEM = `${SYSTEM}
@@ -160,10 +192,12 @@ You are now editing an existing script. You get the current script as JSON and a
 - "voice": set "male" or "female" only if the request asks for a different voice; otherwise "unchanged".
 - Things you can change: the scenes (wording, visuals, order, number of scenes), the length and the voice. Anything else
   (colours, fonts, music, animation style, clip) is outside the script: leave the script as it is for that part
-  and explain briefly in "note", in the same language as the request. Otherwise "note" is an empty string.`;
+  and explain briefly in "note", in the same language as the request. Otherwise "note" is an empty string.
+- "caption" and "hashtags": copy them unless the request asks to change them or the content of the reel changed so much
+  that they no longer fit (or are empty); then write new ones by the same rules.`;
 
 export async function reviseScript(
-  current: ReelScript & { scenes?: Scene[] },
+  current: SceneScript | (ReelScript & { scenes?: Scene[]; caption?: string; hashtags?: string[] }),
   instruction: string,
   language: Language,
   currentVoice: "default" | "male" | "female",
@@ -173,7 +207,13 @@ export async function reviseScript(
   const scenes: Scene[] =
     current.scenes ?? [current.hook, ...current.lines].map((spoken) => ({ text: spoken, spoken, visual: "bigText" }));
   const currentJson = JSON.stringify(
-    { scenes: normalizeScenes(scenes), durationSec: Math.round(current.durationSec), voice: currentVoice },
+    {
+      scenes: normalizeScenes(scenes),
+      durationSec: Math.round(current.durationSec),
+      voice: currentVoice,
+      caption: current.caption ?? "",
+      hashtags: current.hashtags ?? [],
+    },
     null,
     2,
   );
@@ -202,7 +242,12 @@ export async function reviseScript(
   if (!out) throw new Error(`Claude returned no usable script (stop_reason: ${response.stop_reason}).`);
 
   // Without voice-over durationSec is the video length; with voice-over the audio decides it.
-  return { ...toScript(out.scenes, out.durationSec), voice: out.voice, note: out.note.trim() };
+  return {
+    ...toScript(out.scenes, out.durationSec),
+    ...cleanCaption(out.caption, out.hashtags),
+    voice: out.voice,
+    note: out.note.trim(),
+  };
 }
 
 

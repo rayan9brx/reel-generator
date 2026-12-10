@@ -1,21 +1,23 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import express from "express";
 import multer from "multer";
 import { bundle } from "@remotion/bundler";
 import { renderMedia, selectComposition } from "@remotion/renderer";
-import { generateIdeas, generateScript, reviseScript, type Language } from "./script.ts";
+import { readableError } from "./errors.ts";
+import { generateIdeas, generateScript, reviseScript, type Language, type SceneScript } from "./script.ts";
 import { synthesizeVoice, voiceEnabled } from "./voice.ts";
-import type { ReelScript } from "../src/types.ts";
+import { normalizeScenes, SCENE_VISUALS, type Scene } from "../src/scenes/types.ts";
 import type { ReelProps, VoiceTrack } from "../src/Reel.tsx";
 
-/** Seconds of "Link in Bio" end card after the voice-over finishes. */
+/** Seconds of end card after the voice-over finishes. */
 const END_CARD_SEC = 1.5;
 
 const root = path.resolve(import.meta.dirname, "..");
 const outDir = path.join(root, "out");
 const uploadDir = path.join(root, "uploads");
+const historyFile = path.join(outDir, "reels.json");
 mkdirSync(outDir, { recursive: true });
 mkdirSync(uploadDir, { recursive: true });
 
@@ -23,29 +25,89 @@ const PORT = Number(process.env.PORT ?? 3001);
 const HOST = "127.0.0.1";
 const MAX_DESCRIPTION = 3000;
 
-type JobStatus = "queued" | "scripting" | "rendering" | "done" | "error";
+/**
+ * Steps of one version: Script → Voice → Preview (status "ready": the browser plays it with the
+ * Remotion Player). The MP4 is rendered separately, only when asked for (see Job.render).
+ */
+type JobStatus = "queued" | "scripting" | "voicing" | "ready" | "error";
 type VoiceChoice = "default" | "male" | "female";
+type RenderState = {
+  status: "idle" | "queued" | "rendering" | "done" | "error";
+  progress: number; // 0..1
+  error?: string;
+  videoUrl?: string;
+};
 
-/** One render of a reel. Version 1 comes from /api/generate, later versions from /revise. */
+/** One version of a reel. Version 1 comes from /api/generate, later ones from /revise or /scenes. */
 type Job = {
   id: string;
   reelId: string;
   version: number;
+  createdAt: string;
   status: JobStatus;
-  progress: number; // 0..1, render progress
   error?: string;
-  script?: ReelScript;
-  videoUrl?: string;
+  script?: SceneScript;
+  /** What the Player and the renderer play. Audio paths are relative (/out/…); kept out of reels.json. */
+  props?: ReelProps;
+  render: RenderState;
   /** The change request that produced this version (absent for v1). */
   instruction?: string;
   /** Claude's note when part of the request couldn't be applied. */
   note?: string;
   voiceChoice: VoiceChoice;
 };
-type Reel = { id: string; language: Language; versions: Job[] };
+type Reel = { id: string; language: Language; createdAt: string; versions: Job[] };
 
 const jobs = new Map<string, Job>();
 const reels = new Map<string, Reel>();
+
+// ---------------------------------------------------------------------------
+// History: every reel and version is kept in out/reels.json, so the history and the result pages
+// survive a restart. Player props live in out/<job>.json next to the audio.
+
+function saveHistory() {
+  const data = [...reels.values()].map((r) => ({ ...r, versions: r.versions.map(({ props: _props, ...v }) => v) }));
+  const tmp = `${historyFile}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2));
+  renameSync(tmp, historyFile);
+}
+
+function loadHistory() {
+  if (!existsSync(historyFile)) return;
+  let data: Reel[];
+  try {
+    data = JSON.parse(readFileSync(historyFile, "utf8")) as Reel[];
+  } catch (err) {
+    console.error(`Could not read ${historyFile}; starting with an empty history.`, err);
+    return;
+  }
+  for (const reel of data) {
+    for (const job of reel.versions) {
+      // Whatever was running when the server stopped will not finish now.
+      if (job.status !== "ready" && job.status !== "error") {
+        job.status = "error";
+        job.error = "Interrupted by a server restart.";
+      }
+      if (job.render.status === "queued" || job.render.status === "rendering") job.render = { status: "idle", progress: 0 };
+      if (job.render.status === "done" && !existsSync(path.join(outDir, `${job.id}.mp4`))) job.render = { status: "idle", progress: 0 };
+      if (job.status === "ready") {
+        try {
+          job.props = JSON.parse(readFileSync(path.join(outDir, `${job.id}.json`), "utf8")) as ReelProps;
+        } catch {
+          job.status = "error";
+          job.error = "The preview data of this version is missing from out/.";
+        }
+      }
+      jobs.set(job.id, job);
+    }
+    reels.set(reel.id, reel);
+  }
+  console.log(`History: ${reels.size} reel(s) loaded from out/reels.json.`);
+}
+loadHistory();
+
+// ---------------------------------------------------------------------------
+// Making a version
 
 // Bundle the Remotion project once at startup; every render reuses it.
 console.log("Bundling Remotion project…");
@@ -64,60 +126,162 @@ function voiceVarFor(language: Language, choice: VoiceChoice): string | undefine
   return `ELEVENLABS_VOICE_${language.toUpperCase()}_${choice.toUpperCase()}`;
 }
 
-/** Script step (generate or revise), then voice-over and render. Output files are named after job.id. */
-async function runJob(job: Job, language: Language, makeScript: () => Promise<ReelScript>) {
+function newJob(reel: Reel, fields: Partial<Job> = {}): Job {
+  const version = reel.versions.length + 1;
+  const job: Job = {
+    id: version === 1 ? reel.id : `${reel.id}-v${version}`,
+    reelId: reel.id,
+    version,
+    createdAt: new Date().toISOString(),
+    status: "queued",
+    render: { status: "idle", progress: 0 },
+    voiceChoice: "default",
+    ...fields,
+  };
+  jobs.set(job.id, job);
+  reel.versions.push(job);
+  return job;
+}
+
+/**
+ * Script step, then the voice-over, then the preview is ready. `reuseVoice` skips the voice step
+ * when the spoken text did not change (scene edits that only touch on-screen words).
+ */
+async function runJob(job: Job, language: Language, makeScript: () => Promise<SceneScript>, reuseVoice?: VoiceTrack | null) {
   try {
     job.status = "scripting";
+    saveHistory();
     const script = await makeScript();
+    job.script = script;
 
-    // Voice-over is optional: without an ElevenLabs key we render the silent version.
-    // (The UI keeps showing "scripting" during this step; it has no separate status for it.)
+    // Voice-over is optional: without an ElevenLabs key the reel stays silent.
     let voice: VoiceTrack | null = null;
-    if (voiceEnabled()) {
+    if (reuseVoice) {
+      voice = reuseVoice;
+      script.durationSec = reuseVoice.durationSec + END_CARD_SEC;
+    } else if (voiceEnabled()) {
+      job.status = "voicing";
+      saveHistory();
       const voiceVar = voiceVarFor(language, job.voiceChoice);
       if (voiceVar && !process.env[voiceVar]?.trim()) {
         throw new Error(`No ${job.voiceChoice} voice configured. Set ${voiceVar} in .env and restart.`);
       }
       const track = await synthesizeVoice(script, language, path.join(outDir, `${job.id}.mp3`), voiceVar);
-      voice = { ...track, audioSrc: `http://${HOST}:${PORT}/out/${job.id}.mp3` };
+      voice = { ...track, audioSrc: `/out/${job.id}.mp3` };
       script.durationSec = track.durationSec + END_CARD_SEC;
     }
 
-    job.script = script;
     const props: ReelProps = { ...script, voice };
     writeFileSync(path.join(outDir, `${job.id}.json`), JSON.stringify(props, null, 2));
-
-    job.status = "queued";
-    const run = renderQueue.then(async () => {
-      job.status = "rendering";
-      const serveUrl = await serveUrlPromise;
-      const inputProps = props as unknown as Record<string, unknown>;
-      const composition = await selectComposition({ serveUrl, id: "Reel", inputProps });
-      await renderMedia({
-        composition,
-        serveUrl,
-        codec: "h264",
-        outputLocation: path.join(outDir, `${job.id}.mp4`),
-        inputProps,
-        onProgress: ({ progress }) => {
-          job.progress = progress;
-        },
-      });
-    });
-    renderQueue = run.catch(() => {});
-    await run;
-
-    job.progress = 1;
-    job.videoUrl = `/out/${job.id}.mp4`;
-    job.status = "done";
+    job.props = props;
+    job.status = "ready";
   } catch (err) {
     job.status = "error";
-    job.error = err instanceof Error ? err.message : String(err);
+    job.error = readableError(err);
     console.error(`Job ${job.id} failed:`, err);
   }
+  saveHistory();
 }
 
-const inProgress = (j: Job) => j.status !== "done" && j.status !== "error";
+/** The renderer's Chrome fetches audio from this server, so relative paths become full URLs. */
+function forRenderer(props: ReelProps): ReelProps {
+  const abs = (src: string) => (src.startsWith("/") ? `http://${HOST}:${PORT}${src}` : src);
+  return {
+    ...props,
+    screenClip: props.screenClip ? abs(props.screenClip) : props.screenClip,
+    voice: props.voice ? { ...props.voice, audioSrc: abs(props.voice.audioSrc) } : null,
+  };
+}
+
+/** Queues the MP4 render of a finished version (once; later calls return the same render). */
+function startRender(job: Job) {
+  const busy = job.render.status === "queued" || job.render.status === "rendering";
+  if (busy || job.render.status === "done" || !job.props) return;
+  job.render = { status: "queued", progress: 0 };
+  saveHistory();
+
+  const inputProps = forRenderer(job.props) as unknown as Record<string, unknown>;
+  const run = renderQueue.then(async () => {
+    job.render.status = "rendering";
+    const serveUrl = await serveUrlPromise;
+    const composition = await selectComposition({ serveUrl, id: "Reel", inputProps });
+    await renderMedia({
+      composition,
+      serveUrl,
+      codec: "h264",
+      outputLocation: path.join(outDir, `${job.id}.mp4`),
+      inputProps,
+      onProgress: ({ progress }) => {
+        job.render.progress = progress;
+      },
+    });
+  });
+  renderQueue = run.catch(() => {});
+  run.then(
+    () => {
+      job.render = { status: "done", progress: 1, videoUrl: `/out/${job.id}.mp4` };
+      saveHistory();
+    },
+    (err) => {
+      job.render = { status: "error", progress: 0, error: readableError(err) };
+      console.error(`Render ${job.id} failed:`, err);
+      saveHistory();
+    },
+  );
+}
+
+const inProgress = (j: Job) => j.status !== "ready" && j.status !== "error";
+
+/** The ready version a change starts from: the one asked for, or the latest ready one. */
+function baseVersion(reel: Reel, fromVersion: unknown): Job | undefined {
+  const ready = reel.versions.filter((v) => v.status === "ready" && v.script);
+  return ready.find((v) => v.version === Number(fromVersion)) ?? ready[ready.length - 1];
+}
+
+/** Hook + lines derived from the scenes' spoken text (one voice-over part per scene). */
+function withScenes(base: SceneScript, id: string, scenes: Scene[]): SceneScript {
+  const [hook = "", ...lines] = scenes.map((s) => s.spoken);
+  return { ...base, id, scenes, hook, lines };
+}
+
+/** Scenes sent by the browser, checked field by field (never trusted as they are). */
+function parseScenes(input: unknown): Scene[] | null {
+  if (!Array.isArray(input) || input.length < 2 || input.length > 40) return null;
+  const str = (v: unknown, max = 200) => (typeof v === "string" ? v.slice(0, max) : "");
+  const scenes: Scene[] = [];
+  for (const s of input as Record<string, unknown>[]) {
+    if (!s || typeof s !== "object") return null;
+    const visual = SCENE_VISUALS.find((v) => v === s.visual);
+    if (!visual) return null;
+    scenes.push({
+      text: str(s.text),
+      spoken: str(s.spoken, 400),
+      visual,
+      accentWord: str(s.accentWord) || null,
+      chips: Array.isArray(s.chips)
+        ? s.chips.slice(0, 8).map((c: { word?: unknown; found?: unknown }) => ({ word: str(c?.word, 60), found: c?.found === true }))
+        : [],
+      score: typeof s.score === "number" ? s.score : null,
+      before: str(s.before) || null,
+      after: str(s.after) || null,
+      rows: Array.isArray(s.rows) ? s.rows.slice(0, 3).map((r) => str(r, 60)) : [],
+    });
+  }
+  return normalizeScenes(scenes);
+}
+
+/** A reel as the browser sees it. */
+function reelView(reel: Reel) {
+  return { ...reel, title: titleOf(reel), voiceEnabled: voiceEnabled() };
+}
+
+function titleOf(reel: Reel): string {
+  const named = [...reel.versions].reverse().find((v) => v.script?.hook);
+  return named?.script?.hook ?? "Untitled reel";
+}
+
+// ---------------------------------------------------------------------------
+// Routes
 
 const upload = multer({
   storage: multer.diskStorage({
@@ -135,6 +299,8 @@ const app = express();
 app.use("/out", express.static(outDir));
 app.use("/uploads", express.static(uploadDir));
 
+const NOT_FOUND = "Reel not found. It may have been made before the history was kept, or out/reels.json was removed.";
+
 app.post("/api/generate", upload.single("clip"), (req, res) => {
   const description = String(req.body?.description ?? "").trim();
   const language: Language = req.body?.language === "en" ? "en" : "de";
@@ -148,14 +314,14 @@ app.post("/api/generate", upload.single("clip"), (req, res) => {
   }
 
   const id = randomBytes(4).toString("hex");
-  const job: Job = { id, reelId: id, version: 1, status: "queued", progress: 0, voiceChoice: "default" };
-  jobs.set(id, job);
-  reels.set(id, { id, language, versions: [job] });
+  const reel: Reel = { id, language, createdAt: new Date().toISOString(), versions: [] };
+  reels.set(id, reel);
+  const job = newJob(reel);
 
   const clipFile = req.file?.filename;
   void runJob(job, language, async () => {
     const script = await generateScript(id, description, language);
-    if (clipFile) script.screenClip = `http://${HOST}:${PORT}/uploads/${clipFile}`;
+    if (clipFile) script.screenClip = `/uploads/${clipFile}`;
     return script;
   });
   res.status(202).json({ id });
@@ -172,32 +338,69 @@ app.post("/api/ideas", express.json({ limit: "20kb" }), async (req, res) => {
     res.json(await generateIdeas(language, topic || undefined));
   } catch (err) {
     console.error("Ideas failed:", err);
-    res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+    res.status(502).json({ error: readableError(err) });
   }
 });
 
 app.get("/api/jobs/:id", (req, res) => {
   const job = jobs.get(req.params.id);
   if (!job) {
-    res.status(404).json({ error: "Job not found." });
+    res.status(404).json({ error: "Version not found." });
     return;
   }
   res.json(job);
 });
 
+/** Renders the MP4 of a ready version (for "Download MP4"); poll GET /api/jobs/:id for progress. */
+app.post("/api/jobs/:id/render", (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) {
+    res.status(404).json({ error: "Version not found." });
+    return;
+  }
+  if (job.status !== "ready") {
+    res.status(409).json({ error: "This version has no preview yet, so there is nothing to render." });
+    return;
+  }
+  if (job.render.status === "error") job.render = { status: "idle", progress: 0 }; // retry
+  startRender(job);
+  res.status(202).json(job);
+});
+
+/** History: every reel, newest first, with frame-0 props for its thumbnail. */
+app.get("/api/reels", (_req, res) => {
+  const list = [...reels.values()]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((reel) => {
+      const latest = [...reel.versions].reverse().find((v) => v.status === "ready" && v.props);
+      return {
+        id: reel.id,
+        title: titleOf(reel),
+        createdAt: reel.createdAt,
+        language: reel.language,
+        versions: reel.versions.length,
+        status: latest ? "ready" : reel.versions.some(inProgress) ? "working" : "error",
+        // The thumbnail is frame 0, which does not depend on the voice: leave the audio data out.
+        thumbnail: latest?.props ? { ...latest.props, voice: null } : null,
+        durationSec: latest?.props?.durationSec ?? null,
+      };
+    });
+  res.json(list);
+});
+
 app.get("/api/reels/:id", (req, res) => {
   const reel = reels.get(req.params.id);
   if (!reel) {
-    res.status(404).json({ error: "Reel not found. Reels are kept in memory, so a server restart forgets them." });
+    res.status(404).json({ error: NOT_FOUND });
     return;
   }
-  res.json(reel);
+  res.json(reelView(reel));
 });
 
 app.post("/api/reels/:id/revise", express.json({ limit: "20kb" }), (req, res) => {
   const reel = reels.get(req.params.id);
   if (!reel) {
-    res.status(404).json({ error: "Reel not found. Reels are kept in memory, so a server restart forgets them." });
+    res.status(404).json({ error: NOT_FOUND });
     return;
   }
   const instruction = typeof req.body?.instruction === "string" ? req.body.instruction.trim() : "";
@@ -213,48 +416,61 @@ app.post("/api/reels/:id/revise", express.json({ limit: "20kb" }), (req, res) =>
     res.status(409).json({ error: "A version of this reel is still being made. Wait for it to finish." });
     return;
   }
-
-  // Revise the version the user is looking at, or the latest finished one.
-  const fromVersion = Number(req.body?.fromVersion);
-  const done = reel.versions.filter((v) => v.status === "done" && v.script);
-  const base = done.find((v) => v.version === fromVersion) ?? done[done.length - 1];
+  const base = baseVersion(reel, req.body?.fromVersion);
   if (!base?.script) {
     res.status(409).json({ error: "There is no finished version to change yet." });
     return;
   }
   const baseScript = base.script;
-
-  const version = reel.versions.length + 1;
-  const job: Job = {
-    id: `${reel.id}-v${version}`,
-    reelId: reel.id,
-    version,
-    status: "queued",
-    progress: 0,
-    instruction,
-    voiceChoice: base.voiceChoice,
-  };
-  jobs.set(job.id, job);
-  reel.versions.push(job);
+  const job = newJob(reel, { instruction, voiceChoice: base.voiceChoice });
 
   void runJob(job, reel.language, async () => {
     const revised = await reviseScript(baseScript, instruction, reel.language, base.voiceChoice);
     if (revised.voice !== "unchanged") job.voiceChoice = revised.voice;
     if (revised.note) job.note = revised.note;
     return {
-      ...baseScript,
-      id: job.id,
-      hook: revised.hook,
-      lines: revised.lines,
-      scenes: revised.scenes,
+      ...withScenes(baseScript, job.id, revised.scenes),
       durationSec: revised.durationSec,
+      caption: revised.caption,
+      hashtags: revised.hashtags,
     };
   });
-  res.status(202).json({ version, jobId: job.id });
+  res.status(202).json({ version: job.version, jobId: job.id });
+});
+
+/** Scenes edited by hand: a new version without Claude. The voice is redone only if the spoken text changed. */
+app.post("/api/reels/:id/scenes", express.json({ limit: "200kb" }), (req, res) => {
+  const reel = reels.get(req.params.id);
+  if (!reel) {
+    res.status(404).json({ error: NOT_FOUND });
+    return;
+  }
+  if (reel.versions.some(inProgress)) {
+    res.status(409).json({ error: "A version of this reel is still being made. Wait for it to finish." });
+    return;
+  }
+  const base = baseVersion(reel, req.body?.fromVersion);
+  if (!base?.script || !base.props) {
+    res.status(409).json({ error: "There is no finished version to change yet." });
+    return;
+  }
+  const scenes = parseScenes(req.body?.scenes);
+  if (!scenes || scenes.length < 2) {
+    res.status(400).json({ error: "The edited scenes are not valid. Reload the page and try again." });
+    return;
+  }
+
+  const spoken = (list: Scene[]) => list.map((s) => s.spoken.trim()).join("\n");
+  const sameVoice = base.props.voice && spoken(scenes) === spoken(base.script.scenes);
+  const baseScript = base.script;
+  const job = newJob(reel, { instruction: "Edited scenes", voiceChoice: base.voiceChoice });
+
+  void runJob(job, reel.language, async () => withScenes(baseScript, job.id, scenes), sameVoice ? base.props.voice : null);
+  res.status(202).json({ version: job.version, jobId: job.id });
 });
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  res.status(400).json({ error: err instanceof Error ? err.message : "Bad request." });
+  res.status(400).json({ error: readableError(err) || "Bad request." });
 });
 
 // Report which keys are configured (presence only, never values).

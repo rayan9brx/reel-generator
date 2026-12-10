@@ -16,6 +16,7 @@
     "@remotion/bundler": "4.0.549",
     "@remotion/cli": "4.0.549",
     "@remotion/google-fonts": "^4.0.549",
+    "@remotion/player": "4.0.549",
     "@remotion/renderer": "4.0.549",
     "express": "^5.3.0",
     "multer": "^2.5.0",

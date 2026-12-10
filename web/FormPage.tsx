@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router";
+import { api, errorText, postJson } from "./http.ts";
 
 type Idea = { title: string; hook: string; summary: string };
 
@@ -19,16 +20,9 @@ export function FormPage() {
     setIdeasError(null);
     setIdeasLoading(true);
     try {
-      const res = await fetch("/api/ideas", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lang: language, topic: description.trim() || undefined }),
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
-      setIdeas(body as Idea[]);
+      setIdeas(await postJson<Idea[]>("/api/ideas", { lang: language, topic: description.trim() || undefined }));
     } catch (err) {
-      setIdeasError(err instanceof Error ? err.message : String(err));
+      setIdeasError(errorText(err));
     } finally {
       setIdeasLoading(false);
     }
@@ -53,12 +47,10 @@ export function FormPage() {
       form.append("description", desc);
       form.append("language", language);
       if (clip) form.append("clip", clip);
-      const res = await fetch("/api/generate", { method: "POST", body: form });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+      const body = await api<{ id: string }>("/api/generate", { method: "POST", body: form });
       navigate(`/reel/${body.id}`);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err));
+      setSubmitError(errorText(err));
       setSubmitting(false);
     }
   }
