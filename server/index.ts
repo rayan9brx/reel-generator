@@ -19,7 +19,16 @@ import {
 } from "./references.ts";
 import { hasStyleFile, readStyle, writeStyle } from "./styleFile.ts";
 import { safeStyle } from "../src/scenes/style.ts";
-import { generateIdeas, generateScript, reviseScript, type Language, type SceneScript } from "./script.ts";
+import {
+  cleanSfx,
+  generateIdeas,
+  generateScript,
+  reviseScript,
+  withSfx,
+  type Language,
+  type SceneScript,
+  type SfxScene,
+} from "./script.ts";
 import { synthesizeVoice, voiceEnabled } from "./voice.ts";
 import { normalizeScenes, SCENE_VISUALS, type Scene } from "../src/scenes/types.ts";
 import type { ReelProps, VoiceTrack } from "../src/Reel.tsx";
@@ -259,10 +268,10 @@ function withScenes(base: SceneScript, id: string, scenes: Scene[]): SceneScript
 }
 
 /** Scenes sent by the browser, checked field by field (never trusted as they are). */
-function parseScenes(input: unknown): Scene[] | null {
+function parseScenes(input: unknown): SfxScene[] | null {
   if (!Array.isArray(input) || input.length < 2 || input.length > 40) return null;
   const str = (v: unknown, max = 200) => (typeof v === "string" ? v.slice(0, max) : "");
-  const scenes: Scene[] = [];
+  const scenes: SfxScene[] = [];
   for (const s of input as Record<string, unknown>[]) {
     if (!s || typeof s !== "object") return null;
     const visual = SCENE_VISUALS.find((v) => v === s.visual);
@@ -279,9 +288,12 @@ function parseScenes(input: unknown): Scene[] | null {
       before: str(s.before) || null,
       after: str(s.after) || null,
       rows: Array.isArray(s.rows) ? s.rows.slice(0, 3).map((r) => str(r, 60)) : [],
+      // Only names from the sound effect catalog; anything else is dropped.
+      sfx: cleanSfx(s.sfx),
     });
   }
-  return normalizeScenes(scenes);
+  // normalizeScenes drops sfx; withSfx puts it back on the matching scenes.
+  return withSfx(scenes, normalizeScenes(scenes));
 }
 
 /** A reel as the browser sees it. */

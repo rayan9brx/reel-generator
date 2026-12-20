@@ -1,9 +1,9 @@
 import { useMemo } from "react";
-import { AbsoluteFill, Html5Audio, Sequence, getStaticFiles, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Html5Audio, Sequence, getStaticFiles, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { alpha, colors } from "./brand";
 import { Grain, LogoDot, SceneShell, SceneView, TRANSITION_FRAMES, sceneTimeline, themeSequence, themes } from "./scenes";
 import { safeStyle, type ReelStyle } from "./scenes/style";
-import { normalizeScenes, type Scene } from "./scenes/types";
+import { normalizeScenes, sanitizeScene, type Scene } from "./scenes/types";
 import type { ReelScript } from "./types";
 
 export type VoiceWord = {
@@ -22,9 +22,12 @@ export type VoiceTrack = {
   words: VoiceWord[];
 };
 
+/** A scene as the script stores it: with an optional sound effect from public/audio/sfx/. */
+export type SfxScene = Scene & { sfx?: string | null };
+
 export type ReelProps = ReelScript & {
   voice?: VoiceTrack | null;
-  scenes?: Scene[] | null;
+  scenes?: SfxScene[] | null;
   /** Style rules from data/style.json (clamped to safe limits). Missing = the default look. */
   style?: ReelStyle | null;
 };
@@ -37,7 +40,8 @@ export const Reel: React.FC<ReelProps> = ({ hook, lines, scenes, voice, style })
   const look = useMemo(() => safeStyle(style), [style]);
   const timeline = sceneTimeline(list, voice, fps, durationInFrames, look.pacing.sceneSec);
   const themeNames = themeSequence(timeline.map((t) => t.scene.visual));
-  const audio = useAudioFiles();
+  const sfxFiles = useSfxFiles();
+  const sfx = sceneSfx(list, scenes);
 
   return (
     <AbsoluteFill style={{ backgroundColor: colors.background }}>
@@ -60,49 +64,70 @@ export const Reel: React.FC<ReelProps> = ({ hook, lines, scenes, voice, style })
 
       {voice && <Html5Audio src={voice.audioSrc} />}
 
-      {audio.music && (
-        <Html5Audio
-          src={staticFile(MUSIC)}
-          loop
-          // Low under the voice, fading out over the last second.
-          volume={(f) => MUSIC_VOLUME * interpolate(f, [durationInFrames - fps, durationInFrames], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })}
-        />
-      )}
-
-      {/* A whoosh on every scene change, starting a little before the cut so it peaks on it. */}
-      {audio.whoosh &&
-        timeline.slice(1).map((t, i) => (
-          <Sequence key={`whoosh-${i}`} from={Math.max(0, t.from - WHOOSH_LEAD)} durationInFrames={Math.round(fps * 1.5)} layout="none">
-            <Html5Audio src={staticFile(WHOOSH)} volume={WHOOSH_VOLUME} />
+      {/* Each scene's sound effect as it starts (no background music). */}
+      {timeline.map((t, i) => {
+        const name = sfx.get(t.scene);
+        const file = name && sfxFiles(name);
+        if (!file) return null;
+        return (
+          <Sequence key={`sfx-${i}`} from={t.from} durationInFrames={Math.max(1, Math.min(Math.round(fps * SFX_MAX_SEC), durationInFrames - t.from))} layout="none">
+            <Html5Audio src={staticFile(file)} volume={SFX_VOLUME} />
           </Sequence>
-        ))}
+        );
+      })}
 
       <ProgressBar />
     </AbsoluteFill>
   );
 };
 
-const MUSIC = "audio/music.mp3";
-const WHOOSH = "audio/whoosh.mp3";
-const MUSIC_VOLUME = 0.15;
-const WHOOSH_VOLUME = 0.5;
-/** Frames the whoosh starts before the cut. */
-const WHOOSH_LEAD = 3;
+const SFX_DIR = "audio/sfx";
+/** Quiet enough that the voice stays clear. */
+const SFX_VOLUME = 0.4;
+/** Sound effects are at most 2 s long (scripts/make-sfx.ts). */
+const SFX_MAX_SEC = 2;
+const SFX_EXTENSIONS = ["wav", "mp3", "ogg", "m4a"];
 
 /**
- * Which optional sound files exist in public/. Missing files are skipped silently. Where Remotion
- * cannot list public/ (the in-browser Player) this finds nothing, so those previews stay without them.
+ * Maps a sound effect name to its file in public/ (the name is the file name without extension).
+ * Where Remotion can list public/ (studio, render) a name without a file is skipped. Where it cannot
+ * (the in-browser Player) the .wav that make-sfx writes is assumed.
  */
-function useAudioFiles(): { music: boolean; whoosh: boolean } {
+function useSfxFiles(): (name: string) => string | null {
   return useMemo(() => {
-    let names: Set<string>;
+    let listed: Set<string>;
     try {
-      names = new Set(getStaticFiles().map((f) => f.name.replace(/\\/g, "/")));
+      listed = new Set(getStaticFiles().map((f) => f.name.replace(/\\/g, "/")));
     } catch {
-      names = new Set();
+      listed = new Set();
     }
-    return { music: names.has(MUSIC), whoosh: names.has(WHOOSH) };
+    return (name: string) => {
+      if (!/^[a-z0-9_-]+$/i.test(name)) return null;
+      if (listed.size === 0) return `${SFX_DIR}/${name}.wav`;
+      const ext = SFX_EXTENSIONS.find((e) => listed.has(`${SFX_DIR}/${name}.${e}`));
+      return ext ? `${SFX_DIR}/${name}.${ext}` : null;
+    };
   }, []);
+}
+
+/**
+ * The sound effect of each resolved scene. normalizeScenes drops the sfx field, so it is matched back
+ * from the script's scenes by spoken text, in order. Keyed by scene object: the timeline keeps that
+ * object on a scene's first beat only, so a split scene plays its sound once.
+ */
+function sceneSfx(list: Scene[], scenes: SfxScene[] | null | undefined): Map<Scene, string> {
+  const out = new Map<Scene, string>();
+  if (!scenes?.some((s) => s.sfx)) return out;
+  const keys = scenes.map((s) => sanitizeScene(s).spoken);
+  const used = new Set<number>();
+  for (const scene of list) {
+    const i = keys.findIndex((k, j) => !used.has(j) && k === scene.spoken);
+    if (i < 0) continue;
+    used.add(i);
+    const name = scenes[i]!.sfx;
+    if (name && scene.visual !== "endCard") out.set(scene, name);
+  }
+  return out;
 }
 
 /**

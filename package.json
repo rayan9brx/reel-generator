@@ -9,6 +9,7 @@
     "app": "concurrently -k -n api,web -c blue,green \"npm:app:server\" \"npm:app:web\"",
     "app:server": "node --env-file-if-exists=.env server/index.ts",
     "app:web": "vite",
+    "make-sfx": "node scripts/make-sfx.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -1,11 +1,20 @@
 // Turns a free-text description into a ReelScript via the Claude API.
+import { readdirSync } from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import type { ReelScript } from "../src/types.ts";
 import type { ReelStyle } from "../src/scenes/style.ts";
 import { readStyle } from "./styleFile.ts";
-import { MAX_WORDS, SCENE_VISUALS, SCENES_MAX, SCENES_MIN, normalizeScenes, type Scene } from "../src/scenes/types.ts";
+import {
+  MAX_WORDS,
+  SCENE_VISUALS,
+  SCENES_MAX,
+  SCENES_MIN,
+  normalizeScenes,
+  sanitizeScene,
+  type Scene,
+} from "../src/scenes/types.ts";
 
 export type Language = "de" | "en";
 
@@ -13,7 +22,59 @@ export type Language = "de" | "en";
  * A script made of scenes. hook and lines carry each scene's spoken text (hook = scene 1), so the
  * voice-over speaks one timed part per scene and the rest of the app keeps working unchanged.
  */
-export type SceneScript = ReelScript & { scenes: Scene[]; caption?: string; hashtags?: string[] };
+export type SceneScript = ReelScript & { scenes: SfxScene[]; caption?: string; hashtags?: string[] };
+
+/** A scene with an optional sound effect, played when the scene starts (src/Reel.tsx). */
+export type SfxScene = Scene & { sfx?: string | null };
+
+/**
+ * Sound effects scripts may use: the files in public/audio/sfx/ (made by `npm run make-sfx`), each
+ * named by its file name without extension. Read once at startup.
+ */
+export const SFX_NAMES: string[] = (() => {
+  try {
+    const names = readdirSync(new URL("../public/audio/sfx/", import.meta.url))
+      .filter((f) => /\.(wav|mp3|ogg|m4a)$/i.test(f))
+      .map((f) => f.replace(/\.[^.]+$/, ""))
+      .filter((n) => /^[a-z0-9_-]+$/i.test(n));
+    return [...new Set(names)].sort();
+  } catch {
+    return [];
+  }
+})();
+
+/** What the sounds made by make-sfx are for; other files in the folder go by their name alone. */
+const SFX_HINTS: Record<string, string> = {
+  whoosh: "a fast swoosh, for a hard transition or a new topic",
+  pop: "a light pop, when keyword chips or list rows appear",
+  click: "a short click, for a small reveal or a score",
+  ding: "a bell, for an important point to remember",
+  success: "a short happy chime, for a tip, the improved line or the payoff",
+  error: "a low soft buzz, for a mistake, a weak CV line or a myth",
+  typing: "keyboard typing, for a card whose text is typed",
+};
+
+/** A scene's sfx if it names a sound in the catalog, else null. */
+export function cleanSfx(sfx: unknown): string | null {
+  return typeof sfx === "string" && SFX_NAMES.includes(sfx) ? sfx : null;
+}
+
+/**
+ * normalizeScenes rebuilds each scene and drops the fields it doesn't know, sfx among them. This puts
+ * each raw scene's sfx back on the normalized scene with the same spoken text (in order, so repeated
+ * phrases pair up one to one).
+ */
+export function withSfx(raw: SfxScene[], normalized: Scene[]): SfxScene[] {
+  const used = new Set<number>();
+  const keys = raw.map((s) => sanitizeScene(s).spoken);
+  return normalized.map((s) => {
+    const i = keys.findIndex((k, j) => !used.has(j) && k === s.spoken);
+    if (i < 0) return s;
+    used.add(i);
+    const sfx = cleanSfx(raw[i]!.sfx);
+    return sfx ? { ...s, sfx } : s;
+  });
+}
 
 /** TikTok post text that goes with a reel. */
 export type Caption = { caption: string; hashtags: string[] };
@@ -36,6 +97,8 @@ const SceneSchema = z.object({
   before: z.string().nullable(),
   after: z.string().nullable(),
   rows: z.array(z.string()),
+  // Only names from the catalog; with no sound files the field can only be null.
+  sfx: SFX_NAMES.length ? z.enum(SFX_NAMES as [string, ...string[]]).nullable() : z.null(),
 });
 
 const ScriptSchema = z.object({
@@ -111,11 +174,25 @@ Hard rules:
 - No guarantees or promises of outcomes (e.g. "guaranteed job", "100% success", "never get rejected again").
 - No emojis or hashtags in the scenes. Plain, natural wording a native speaker would use.
 
-TikTok post text, in the script language, following the same hard rules:
+${sfxSection()}TikTok post text, in the script language, following the same hard rules:
 - "caption": the text posted under the reel, at most ${CAPTION_MAX} characters including spaces. One or two casual
   sentences that tease the tip and make people watch to the end or save the reel. No hashtags, no links, at most one emoji.
 - "hashtags": exactly ${HASHTAG_COUNT} hashtags, each starting with "#", no spaces, relevant to the topic and commonly used on
   TikTok for application and career tips (e.g. "#bewerbung", "#lebenslauf", "#werkstudent"). No brand or product names.` + styleSection(style);
+}
+
+/** Prompt text for each scene's "sfx", listing the sounds in the catalog. */
+function sfxSection(): string {
+  if (SFX_NAMES.length === 0) return `Sound effects: none are available, so "sfx" is always null.\n\n`;
+  const list = SFX_NAMES.map((n) => `  - "${n}"${SFX_HINTS[n] ? `: ${SFX_HINTS[n]}` : ""}`).join("\n");
+  return `Sound effects: a scene may have one sound effect in "sfx", played quietly under the voice as the scene starts.
+Use only these names:
+${list}
+- At most one per scene, and only where it fits what is on screen; otherwise null. Use them in roughly a third to half
+  of the scenes so they keep their effect, and not the same one on two scenes in a row (except "pop" on consecutive
+  chip or list scenes). The end card has none.
+
+`;
 }
 
 /** The learned style as prompt text; empty while no references have been merged into style.json. */
@@ -160,8 +237,8 @@ export function client(): Anthropic {
 }
 
 /** Cleans Claude's scenes and derives hook/lines (the spoken parts) and the length from them. */
-function toScript(rawScenes: Scene[], durationSec: number): Pick<SceneScript, "hook" | "lines" | "scenes" | "durationSec"> {
-  const scenes = normalizeScenes(rawScenes);
+function toScript(rawScenes: SfxScene[], durationSec: number): Pick<SceneScript, "hook" | "lines" | "scenes" | "durationSec"> {
+  const scenes = withSfx(rawScenes, normalizeScenes(rawScenes));
   if (scenes.length < 2) throw new Error("Claude returned an empty script.");
   const [first, ...rest] = scenes.map((s) => s.spoken);
   return {
@@ -203,7 +280,7 @@ const ReviseSchema = z.object({
 export type Revision = {
   hook: string;
   lines: string[];
-  scenes: Scene[];
+  scenes: SfxScene[];
   durationSec: number;
   voice: "unchanged" | "male" | "female";
   note: string;
@@ -218,26 +295,26 @@ You are now editing an existing script. You get the current script as JSON and a
 - Change only what the request asks for. Copy every other scene and field exactly, word for word.
 - Keep the script language the same unless the request asks to translate it.
 - "voice": set "male" or "female" only if the request asks for a different voice; otherwise "unchanged".
-- Things you can change: the scenes (wording, visuals, order, number of scenes), the length and the voice. Anything else
-  (colours, fonts, music, animation style, clip) is outside the script: leave the script as it is for that part
+- Things you can change: the scenes (wording, visuals, order, number of scenes, sound effects), the length and the
+  voice. Anything else (colours, fonts, background music, animation style, clip) is outside the script: leave the script as it is for that part
   and explain briefly in "note", in the same language as the request. Otherwise "note" is an empty string.
 - "caption" and "hashtags": copy them unless the request asks to change them or the content of the reel changed so much
   that they no longer fit (or are empty); then write new ones by the same rules.`;
 }
 
 export async function reviseScript(
-  current: SceneScript | (ReelScript & { scenes?: Scene[]; caption?: string; hashtags?: string[] }),
+  current: SceneScript | (ReelScript & { scenes?: SfxScene[]; caption?: string; hashtags?: string[] }),
   instruction: string,
   language: Language,
   currentVoice: "default" | "male" | "female",
 ): Promise<Revision> {
   const langName = language === "de" ? "German" : "English";
   // Scripts from before scenes existed: one bigText scene per spoken part.
-  const scenes: Scene[] =
+  const scenes: SfxScene[] =
     current.scenes ?? [current.hook, ...current.lines].map((spoken) => ({ text: spoken, spoken, visual: "bigText" }));
   const currentJson = JSON.stringify(
     {
-      scenes: normalizeScenes(scenes),
+      scenes: withSfx(scenes, normalizeScenes(scenes)).map((s) => ({ ...s, sfx: s.sfx ?? null })),
       durationSec: Math.round(current.durationSec),
       voice: currentVoice,
       caption: current.caption ?? "",
