@@ -3,6 +3,7 @@ import { FormPage } from "./FormPage.tsx";
 import { HistoryPage } from "./HistoryPage.tsx";
 import { ReelPage } from "./ReelPage.tsx";
 import { ReferencesPage } from "./ReferencesPage.tsx";
+import { RulesPage } from "./RulesPage.tsx";
 
 export function App() {
   return (
@@ -17,6 +18,7 @@ export function App() {
           </NavLink>
           <NavLink to="/history">History</NavLink>
           <NavLink to="/references">References</NavLink>
+          <NavLink to="/rules">Rules</NavLink>
         </nav>
       </header>
       <Routes>
@@ -24,6 +26,7 @@ export function App() {
         <Route path="/reel/:id" element={<ReelPage />} />
         <Route path="/history" element={<HistoryPage />} />
         <Route path="/references" element={<ReferencesPage />} />
+        <Route path="/rules" element={<RulesPage />} />
         <Route path="*" element={<FormPage />} />
       </Routes>
     </>

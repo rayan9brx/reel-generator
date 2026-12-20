@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { ReelScript } from "../src/types.ts";
 import type { ReelStyle } from "../src/scenes/style.ts";
 import { readStyle } from "./styleFile.ts";
+import { activeRules, disabledSfx, styleWithRules, type Rule } from "./rulesFile.ts";
 import {
   MAX_WORDS,
   SCENE_VISUALS,
@@ -109,10 +110,11 @@ const ScriptSchema = z.object({
 });
 
 /**
- * The script prompt, built per request from data/style.json: the scene length (and so the words per
- * scene) and the learned hook patterns and notes come from there.
+ * The script prompt, built per request from data/style.json and data/rules.json: the scene length (and
+ * so the words per scene) and the learned hook patterns and notes come from the style (with design
+ * rules on top), and every active rule is added at the end.
  */
-function systemPrompt(style: ReelStyle = readStyle()): string {
+function systemPrompt(rules: Rule[] = activeRules(), style: ReelStyle = styleWithRules(readStyle(), rules)): string {
   /** Longest a scene may be on screen; the reel splits longer ones (src/scenes/timing.ts). */
   const MAX_SCENE_SEC = style.pacing.sceneSec;
   /** Spoken words that fit into one scene at WPS. */
@@ -174,17 +176,20 @@ Hard rules:
 - No guarantees or promises of outcomes (e.g. "guaranteed job", "100% success", "never get rejected again").
 - No emojis or hashtags in the scenes. Plain, natural wording a native speaker would use.
 
-${sfxSection()}TikTok post text, in the script language, following the same hard rules:
+${sfxSection(rules)}TikTok post text, in the script language, following the same hard rules:
 - "caption": the text posted under the reel, at most ${CAPTION_MAX} characters including spaces. One or two casual
   sentences that tease the tip and make people watch to the end or save the reel. No hashtags, no links, at most one emoji.
 - "hashtags": exactly ${HASHTAG_COUNT} hashtags, each starting with "#", no spaces, relevant to the topic and commonly used on
-  TikTok for application and career tips (e.g. "#bewerbung", "#lebenslauf", "#werkstudent"). No brand or product names.` + styleSection(style);
+  TikTok for application and career tips (e.g. "#bewerbung", "#lebenslauf", "#werkstudent"). No brand or product names.` + styleSection(style) + rulesSection(rules);
 }
 
 /** Prompt text for each scene's "sfx", listing the sounds in the catalog. */
-function sfxSection(): string {
-  if (SFX_NAMES.length === 0) return `Sound effects: none are available, so "sfx" is always null.\n\n`;
-  const list = SFX_NAMES.map((n) => `  - "${n}"${SFX_HINTS[n] ? `: ${SFX_HINTS[n]}` : ""}`).join("\n");
+function sfxSection(rules: Rule[]): string {
+  // Sounds the user's rules turned off are not offered (server/index.ts also strips them).
+  const off = disabledSfx(rules);
+  const names = off.has("all") ? [] : SFX_NAMES.filter((n) => !off.has(n));
+  if (names.length === 0) return `Sound effects: none are available, so "sfx" is always null.\n\n`;
+  const list = names.map((n) => `  - "${n}"${SFX_HINTS[n] ? `: ${SFX_HINTS[n]}` : ""}`).join("\n");
   return `Sound effects: a scene may have one sound effect in "sfx", played quietly under the voice as the scene starts.
 Use only these names:
 ${list}
@@ -193,6 +198,19 @@ ${list}
   chip or list scenes). The end card has none.
 
 `;
+}
+
+/** The user's active "from now on" rules (data/rules.json) as prompt text; empty without any. */
+function rulesSection(rules: Rule[]): string {
+  if (rules.length === 0) return "";
+  const lines = rules.map((r) => `- [${r.category}] ${r.text}`);
+  return `
+
+Rules the user set for all their reels. Follow every one of them, in every scene, also when editing a script; they
+override the structure and style guidance above. Only the hard rules above (no products, no made-up numbers, no
+guarantees) still win over them. Rules about things outside the script (sound effects, look, voice) are applied by the
+app; follow them where the script touches them (e.g. never pick a sound effect a rule turned off):
+${lines.join("\n")}`;
 }
 
 /** The learned style as prompt text; empty while no references have been merged into style.json. */

@@ -30,6 +30,8 @@ import {
   type SfxScene,
 } from "./script.ts";
 import { synthesizeVoice, voiceEnabled } from "./voice.ts";
+import { addRules, MAX_INSTRUCTION } from "./rules.ts";
+import { activeRules, disabledSfx, readRules, ruleVoice, styleWithRules, writeRules } from "./rulesFile.ts";
 import { normalizeScenes, SCENE_VISUALS, type Scene } from "../src/scenes/types.ts";
 import type { ReelProps, VoiceTrack } from "../src/Reel.tsx";
 
@@ -173,7 +175,8 @@ async function runJob(job: Job, language: Language, makeScript: () => Promise<Sc
   try {
     job.status = "scripting";
     saveHistory();
-    const script = await makeScript();
+    const rules = activeRules();
+    const script = withoutDisabledSfx(await makeScript(), disabledSfx(rules));
     job.script = script;
 
     // Voice-over is optional: without an ElevenLabs key the reel stays silent.
@@ -193,8 +196,9 @@ async function runJob(job: Job, language: Language, makeScript: () => Promise<Sc
       script.durationSec = track.durationSec + END_CARD_SEC;
     }
 
-    // The style is frozen into each version, so older versions keep looking the way they did.
-    const props: ReelProps = { ...script, voice, style: readStyle() };
+    // The style (with the design rules on top) is frozen into each version, so older versions keep
+    // looking the way they did.
+    const props: ReelProps = { ...script, voice, style: styleWithRules(readStyle(), rules) };
     writeFileSync(path.join(outDir, `${job.id}.json`), JSON.stringify(props, null, 2));
     job.props = props;
     job.status = "ready";
@@ -204,6 +208,13 @@ async function runJob(job: Job, language: Language, makeScript: () => Promise<Sc
     console.error(`Job ${job.id} failed:`, err);
   }
   saveHistory();
+}
+
+/** Drops the sound effects that active rules turned off ("all" = every one). */
+function withoutDisabledSfx(script: SceneScript, off: Set<string>): SceneScript {
+  if (off.size === 0) return script;
+  const scenes = script.scenes.map((s) => (s.sfx && (off.has("all") || off.has(s.sfx)) ? { ...s, sfx: null } : s));
+  return { ...script, scenes };
 }
 
 /** The renderer's Chrome fetches audio from this server, so relative paths become full URLs. */
@@ -342,7 +353,7 @@ app.post("/api/generate", upload.single("clip"), (req, res) => {
   const id = randomBytes(4).toString("hex");
   const reel: Reel = { id, language, createdAt: new Date().toISOString(), versions: [] };
   reels.set(id, reel);
-  const job = newJob(reel);
+  const job = newJob(reel, { voiceChoice: ruleVoice() ?? "default" });
 
   const clipFile = req.file?.filename;
   void runJob(job, language, async () => {
@@ -448,7 +459,7 @@ app.post("/api/reels/:id/revise", express.json({ limit: "20kb" }), (req, res) =>
     return;
   }
   const baseScript = base.script;
-  const job = newJob(reel, { instruction, voiceChoice: base.voiceChoice });
+  const job = newJob(reel, { instruction, voiceChoice: ruleVoice() ?? base.voiceChoice });
 
   void runJob(job, reel.language, async () => {
     const revised = await reviseScript(baseScript, instruction, reel.language, base.voiceChoice);
@@ -493,6 +504,59 @@ app.post("/api/reels/:id/scenes", express.json({ limit: "200kb" }), (req, res) =
 
   void runJob(job, reel.language, async () => withScenes(baseScript, job.id, scenes), sameVoice ? base.props.voice : null);
   res.status(202).json({ version: job.version, jobId: job.id });
+});
+
+// ---------------------------------------------------------------------------
+// Rules ("from now on…"), data/rules.json
+
+app.get("/api/rules", (_req, res) => {
+  res.json(readRules());
+});
+
+/** Claude splits the instruction into single rules; they are saved active and returned. */
+app.post("/api/rules", express.json({ limit: "20kb" }), async (req, res) => {
+  const instruction = typeof req.body?.instruction === "string" ? req.body.instruction.trim() : "";
+  if (!instruction) {
+    res.status(400).json({ error: "Write or say a rule first." });
+    return;
+  }
+  if (instruction.length > MAX_INSTRUCTION) {
+    res.status(400).json({ error: `Too long (max ${MAX_INSTRUCTION} characters).` });
+    return;
+  }
+  try {
+    res.status(201).json(await addRules(instruction));
+  } catch (err) {
+    console.error("Rules failed:", err);
+    res.status(502).json({ error: readableError(err) });
+  }
+});
+
+app.patch("/api/rules/:id", express.json({ limit: "2kb" }), (req, res) => {
+  if (typeof req.body?.active !== "boolean") {
+    res.status(400).json({ error: "Send { active: true | false }." });
+    return;
+  }
+  const rules = readRules();
+  const rule = rules.find((r) => r.id === req.params.id);
+  if (!rule) {
+    res.status(404).json({ error: "Rule not found." });
+    return;
+  }
+  rule.active = req.body.active;
+  writeRules(rules);
+  res.json(rule);
+});
+
+app.delete("/api/rules/:id", (req, res) => {
+  const rules = readRules();
+  const rest = rules.filter((r) => r.id !== req.params.id);
+  if (rest.length === rules.length) {
+    res.status(404).json({ error: "Rule not found." });
+    return;
+  }
+  writeRules(rest);
+  res.status(204).end();
 });
 
 // ---------------------------------------------------------------------------

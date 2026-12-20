@@ -14,6 +14,10 @@ export function ReelPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [instruction, setInstruction] = useState("");
+  /** Also save the instruction as a rule for all future reels. */
+  const [remember, setRemember] = useState(false);
+  /** Result of saving it as a rule (the revision itself does not wait for it). */
+  const [ruleNote, setRuleNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -100,10 +104,21 @@ export function ReelPage() {
   async function revise(e: React.FormEvent) {
     e.preventDefault();
     if (!shown) return;
+    setRuleNote(null);
+    const text = instruction;
     const ok = await run(() =>
-      postJson(`/api/reels/${encodeURIComponent(id)}/revise`, { instruction, fromVersion: shown.version }),
+      postJson(`/api/reels/${encodeURIComponent(id)}/revise`, { instruction: text, fromVersion: shown.version }),
     );
-    if (ok) setInstruction("");
+    if (!ok) return;
+    setInstruction("");
+    if (remember) {
+      setRemember(false);
+      // Claude splits it into rules in the background; the revision already started.
+      postJson<{ text: string }[]>("/api/rules", { instruction: text }).then(
+        (rules) => setRuleNote({ ok: true, text: `Saved for all future reels: ${rules.map((r) => `“${r.text}”`).join(", ")}` }),
+        (err) => setRuleNote({ ok: false, text: `Could not save it as a rule: ${errorText(err)}` }),
+      );
+    }
   }
 
   async function applyScenes() {
@@ -249,9 +264,16 @@ export function ReelPage() {
             maxLength={3000}
           />
         </label>
-        <button type="submit" disabled={busy || !shown || !instruction.trim()}>
-          {submitting ? "Sending…" : pending ? "Working on it…" : "Apply changes"}
-        </button>
+        <div className="revise-actions">
+          <button type="submit" disabled={busy || !shown || !instruction.trim()}>
+            {submitting ? "Sending…" : pending ? "Working on it…" : "Apply changes"}
+          </button>
+          <label className="checkbox">
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} disabled={busy} />
+            Für alle zukünftigen Reels merken
+          </label>
+        </div>
+        {ruleNote && <p className={ruleNote.ok ? "note" : "error"}>{ruleNote.text}</p>}
       </form>
     </main>
   );

@@ -398,3 +398,35 @@ pre.diff {
 .diff-added { color: #16a34a; background: #16a34a1a; display: block; }
 .diff-removed { color: var(--error); background: #dc26261a; display: block; text-decoration: line-through; }
 .diff-same { display: block; }
+
+/* Rules */
+.rules-page { display: flex; flex-direction: column; gap: 16px; }
+.rules-page h1 { margin-bottom: 0; }
+.rules-page > p { margin: 0; }
+.dictation { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dictation select { flex: 0 0 auto; width: auto; }
+.dictation .error { flex-basis: 100%; }
+button.mic.listening { background: var(--error); color: white; animation: pulse 1.2s ease-in-out infinite; }
+.rule-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.rule-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+.rule-item.inactive .rule-text { color: var(--muted); text-decoration: line-through; }
+.rule-toggle { flex: 1; flex-direction: row; align-items: center; gap: 10px; font-weight: 500; cursor: pointer; }
+.rule-toggle input { width: 18px; height: 18px; flex: 0 0 auto; }
+.rule-cat { background: var(--bg); border: 1px solid var(--border); color: var(--muted); }
+.rule-cat.sound { color: #7c3aed; border-color: #7c3aed55; }
+.rule-cat.design { color: #0891b2; border-color: #0891b255; }
+.rule-cat.voice { color: #c2410c; border-color: #c2410c55; }
+.rule-cat.objects { color: #16a34a; border-color: #16a34a55; }
+.rule-item button { flex: 0 0 auto; }
+.revise-actions { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.revise-actions button { flex: 0 0 auto; }
+label.checkbox { flex-direction: row; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; }
+label.checkbox input { width: 16px; height: 16px; }
